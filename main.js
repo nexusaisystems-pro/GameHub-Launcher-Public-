@@ -242,6 +242,37 @@ async function getSubscribedModsWithDetails(steamPath) {
   });
 }
 
+// Refresh single mod with latest Steam Workshop metadata
+async function refreshSingleMod(steamPath, workshopId) {
+  const installedMods = scanInstalledMods(steamPath);
+  const mod = installedMods.find(m => m.workshopId === workshopId);
+  
+  if (!mod) {
+    return { success: false, error: 'Mod not found' };
+  }
+
+  // Fetch details from Steam API for this mod
+  const workshopDetails = await fetchWorkshopModDetails([workshopId]);
+  const workshopData = workshopDetails[0];
+  
+  if (!workshopData) {
+    return { success: false, error: 'Failed to fetch mod details from Steam' };
+  }
+
+  return {
+    success: true,
+    mod: {
+      ...mod,
+      title: workshopData.title || mod.name,
+      subscriptions: workshopData.subscriptions || 0,
+      timeUpdated: workshopData.time_updated || null,
+      workshopFileSize: workshopData.file_size ? parseInt(workshopData.file_size) : null,
+      previewUrl: workshopData.preview_url || null,
+      status: 'Subscribed'
+    }
+  };
+}
+
 // Launch DayZ with mods
 function launchDayZ(serverAddress, requiredMods) {
   const steamPath = store.get('steamPath');
@@ -408,6 +439,11 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
 ipcMain.handle('get-subscribed-mods', async () => {
   const steamPath = store.get('steamPath');
   return await getSubscribedModsWithDetails(steamPath);
+});
+
+ipcMain.handle('refresh-single-mod', async (event, { workshopId }) => {
+  const steamPath = store.get('steamPath');
+  return await refreshSingleMod(steamPath, workshopId);
 });
 
 ipcMain.handle('unsubscribe-from-mod', async (event, { workshopId }) => {

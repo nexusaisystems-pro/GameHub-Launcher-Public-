@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Get subscribed mods with Steam Workshop details
   getSubscribedMods: () => ipcRenderer.invoke('get-subscribed-mods'),
   
+  // Refresh single mod with latest Steam Workshop data
+  refreshSingleMod: (data) => ipcRenderer.invoke('refresh-single-mod', data),
+  
   // Launch server with mods
   launchServer: (data) => ipcRenderer.invoke('launch-server', data),
   
