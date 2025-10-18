@@ -38,7 +38,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // Steam Auth
   getSteamId: () => ipcRenderer.invoke('get-steam-id'),
-  steamAutoLogin: () => ipcRenderer.invoke('steam-auto-login'),
+  validateSession: () => ipcRenderer.invoke('validate-session'),
   linkSteamAccount: () => ipcRenderer.invoke('link-steam-account'),
   
   // Listen for desktop ready event

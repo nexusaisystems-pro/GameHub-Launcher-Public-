@@ -535,25 +535,18 @@ ipcMain.handle('get-steam-id', async () => {
   }
 });
 
-ipcMain.handle('steam-auto-login', async () => {
+ipcMain.handle('validate-session', async () => {
   try {
-    if (!steamworks) {
-      return { success: false, error: 'Steam not initialized' };
-    }
-    
     const { net } = require('electron');
-    const steamId = steamworks.localplayer.getSteamId();
     
-    console.log('[Steam Auto-Login] Attempting auto-login with Steam ID:', steamId.steamId64);
+    console.log('[Session] Validating existing session cookie');
     
     return new Promise((resolve) => {
       const request = net.request({
-        method: 'POST',
-        url: `${BACKEND_URL}/api/auth/steam-login`,
+        method: 'GET',
+        url: `${BACKEND_URL}/api/auth/validate`,
         session: require('electron').session.defaultSession
       });
-      
-      request.setHeader('Content-Type', 'application/json');
       
       request.on('response', (response) => {
         let data = '';
@@ -562,51 +555,37 @@ ipcMain.handle('steam-auto-login', async () => {
           data += chunk.toString();
         });
         
-        response.on('end', async () => {
+        response.on('end', () => {
           if (response.statusCode === 200) {
             try {
               const result = JSON.parse(data);
               
-              if (result.user && result.sessionId) {
-                // Store session cookie
-                const { session } = require('electron');
-                const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
-                
-                await session.defaultSession.cookies.set({
-                  url: cookieUrl,
-                  name: 'connect.sid',
-                  value: result.sessionId,
-                  httpOnly: true,
-                  secure: BACKEND_URL.startsWith('https'),
-                });
-                
-                store.set('authToken', result.sessionId);
+              if (result.success && result.user) {
                 store.set('authUser', result.user);
-                
-                console.log('[Steam Auto-Login] Success! User:', result.user.email);
+                console.log('[Session] Valid session! User:', result.user.email);
                 resolve({ success: true, user: result.user });
               } else {
-                resolve({ success: false, error: 'User not linked. Please login with Replit first.' });
+                resolve({ success: false, error: 'Session invalid' });
               }
             } catch (e) {
               resolve({ success: false, error: 'Invalid response' });
             }
           } else {
-            resolve({ success: false, error: 'Steam ID not linked to account' });
+            console.log('[Session] Session validation failed, status:', response.statusCode);
+            resolve({ success: false, error: 'Session expired or invalid' });
           }
         });
       });
       
       request.on('error', (error) => {
-        console.error('[Steam Auto-Login] Error:', error);
+        console.error('[Session] Validation error:', error);
         resolve({ success: false, error: error.message });
       });
       
-      request.write(JSON.stringify({ steamId: steamId.steamId64 }));
       request.end();
     });
   } catch (error) {
-    console.error('[Steam Auto-Login] Error:', error);
+    console.error('[Session] Validation error:', error);
     return { success: false, error: error.message };
   }
 });
