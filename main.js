@@ -512,6 +512,164 @@ ipcMain.handle('logout', async () => {
   }
 });
 
+// Steam IPC handlers for auto-login
+ipcMain.handle('get-steam-id', async () => {
+  try {
+    if (!steamworks) {
+      return { success: false, error: 'Steam not initialized' };
+    }
+    
+    const steamId = steamworks.localplayer.getSteamId();
+    const steamName = steamworks.localplayer.getName();
+    
+    console.log('[Steam] Retrieved Steam ID:', steamId.steamId64, 'Name:', steamName);
+    
+    return {
+      success: true,
+      steamId: steamId.steamId64,
+      steamName: steamName
+    };
+  } catch (error) {
+    console.error('[Steam] Error getting Steam ID:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('steam-auto-login', async () => {
+  try {
+    if (!steamworks) {
+      return { success: false, error: 'Steam not initialized' };
+    }
+    
+    const { net } = require('electron');
+    const steamId = steamworks.localplayer.getSteamId();
+    
+    console.log('[Steam Auto-Login] Attempting auto-login with Steam ID:', steamId.steamId64);
+    
+    return new Promise((resolve) => {
+      const request = net.request({
+        method: 'POST',
+        url: `${BACKEND_URL}/api/auth/steam-login`,
+        session: require('electron').session.defaultSession
+      });
+      
+      request.setHeader('Content-Type', 'application/json');
+      
+      request.on('response', (response) => {
+        let data = '';
+        
+        response.on('data', (chunk) => {
+          data += chunk.toString();
+        });
+        
+        response.on('end', async () => {
+          if (response.statusCode === 200) {
+            try {
+              const result = JSON.parse(data);
+              
+              if (result.user && result.sessionId) {
+                // Store session cookie
+                const { session } = require('electron');
+                const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
+                
+                await session.defaultSession.cookies.set({
+                  url: cookieUrl,
+                  name: 'connect.sid',
+                  value: result.sessionId,
+                  httpOnly: true,
+                  secure: BACKEND_URL.startsWith('https'),
+                });
+                
+                store.set('authToken', result.sessionId);
+                store.set('authUser', result.user);
+                
+                console.log('[Steam Auto-Login] Success! User:', result.user.email);
+                resolve({ success: true, user: result.user });
+              } else {
+                resolve({ success: false, error: 'User not linked. Please login with Replit first.' });
+              }
+            } catch (e) {
+              resolve({ success: false, error: 'Invalid response' });
+            }
+          } else {
+            resolve({ success: false, error: 'Steam ID not linked to account' });
+          }
+        });
+      });
+      
+      request.on('error', (error) => {
+        console.error('[Steam Auto-Login] Error:', error);
+        resolve({ success: false, error: error.message });
+      });
+      
+      request.write(JSON.stringify({ steamId: steamId.steamId64 }));
+      request.end();
+    });
+  } catch (error) {
+    console.error('[Steam Auto-Login] Error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('link-steam-account', async () => {
+  try {
+    if (!steamworks) {
+      return { success: false, error: 'Steam not initialized' };
+    }
+    
+    const { net } = require('electron');
+    const steamId = steamworks.localplayer.getSteamId();
+    
+    console.log('[Steam Link] Linking Steam ID to account:', steamId.steamId64);
+    
+    return new Promise((resolve) => {
+      const request = net.request({
+        method: 'POST',
+        url: `${BACKEND_URL}/api/auth/link-steam`,
+        session: require('electron').session.defaultSession
+      });
+      
+      request.setHeader('Content-Type', 'application/json');
+      
+      request.on('response', (response) => {
+        let data = '';
+        
+        response.on('data', (chunk) => {
+          data += chunk.toString();
+        });
+        
+        response.on('end', () => {
+          if (response.statusCode === 200) {
+            try {
+              const result = JSON.parse(data);
+              console.log('[Steam Link] Success!');
+              resolve({ success: true, user: result.user });
+            } catch (e) {
+              resolve({ success: false, error: 'Invalid response' });
+            }
+          } else {
+            resolve({ success: false, error: 'Failed to link Steam account' });
+          }
+        });
+      });
+      
+      request.on('error', (error) => {
+        console.error('[Steam Link] Error:', error);
+        resolve({ success: false, error: error.message });
+      });
+      
+      request.write(JSON.stringify({ 
+        steamId: steamId.steamId64,
+        steamName: steamworks.localplayer.getName()
+      }));
+      request.end();
+    });
+  } catch (error) {
+    console.error('[Steam Link] Error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
 // Handle protocol deep links (auth and join)
 async function handleProtocolUrl(url) {
   // If main window isn't ready yet, buffer the URL and process it later
