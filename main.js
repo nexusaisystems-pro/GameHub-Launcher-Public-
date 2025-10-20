@@ -25,9 +25,11 @@ const store = new Store({
 });
 
 // Production backend URL (or localhost for dev)
-const BACKEND_URL = process.env.NODE_ENV === 'development' 
-  ? 'http://localhost:5000'
-  : 'https://gamehublauncher.com';
+// TEMPORARY: Force localhost for debugging
+const BACKEND_URL = 'http://localhost:5000';
+// const BACKEND_URL = process.env.NODE_ENV === 'development' 
+//   ? 'http://localhost:5000'
+//   : 'https://gamehublauncher.com';
 
 // Register custom protocol handler for auth callback
 if (process.defaultApp) {
