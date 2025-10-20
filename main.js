@@ -25,8 +25,8 @@ const store = new Store({
 });
 
 // Production backend URL (or localhost for dev)
-// TEMPORARY: Force localhost for debugging
-const BACKEND_URL = 'http://localhost:5000';
+// TEMPORARY: Force Replit development URL for debugging
+const BACKEND_URL = 'https://workspace.nexusaisystems.repl.co';
 // const BACKEND_URL = process.env.NODE_ENV === 'development' 
 //   ? 'http://localhost:5000'
 //   : 'https://gamehublauncher.com';
