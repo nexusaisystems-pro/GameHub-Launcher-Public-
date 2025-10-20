@@ -722,6 +722,47 @@ async function handleProtocolUrl(url) {
         }
       });
     }
+  } else if (url.startsWith('gamehub://launch')) {
+    // Handle launch from web browser with auto-login
+    const urlObj = new URL(url);
+    const token = urlObj.searchParams.get('token');
+    
+    if (token) {
+      console.log('[Launch] Received session token from web');
+      
+      // Store token
+      store.set('authToken', decodeURIComponent(token));
+      
+      // Set cookie in Electron session for authenticated requests
+      const { session } = require('electron');
+      const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
+      
+      await session.defaultSession.cookies.set({
+        url: cookieUrl,
+        name: 'connect.sid',
+        value: decodeURIComponent(token),
+        httpOnly: true,
+        secure: BACKEND_URL.startsWith('https'),
+      });
+      
+      // Fetch user profile to auto-login
+      fetchUserProfile().then(user => {
+        if (user) {
+          store.set('authUser', user);
+          console.log('[Launch] Auto-login successful:', user.email);
+          
+          // Notify frontend about successful login
+          mainWindow.webContents.send('auth-success', { user, token: decodeURIComponent(token) });
+          
+          // Open browser to set desktop detection flag
+          shell.openExternal(`${BACKEND_URL}/#/desktop-detected`);
+        }
+      });
+      
+      // Bring window to front
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
   } else if (url.startsWith('gamehub://join')) {
     // Handle join server request from web browser
     const urlObj = new URL(url);
