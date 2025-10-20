@@ -1,9 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { exec } = require('child_process');
 const Store = require('electron-store');
 const https = require('https');
+const { autoUpdater } = require('electron-updater');
+const log = require('electron-log');
+
+// Configure logging for auto-updater
+log.transports.file.level = 'info';
+autoUpdater.logger = log;
 
 // Initialize settings store (like DZSA's settings.json)
 const store = new Store({
@@ -875,8 +881,77 @@ async function fetchUserProfile() {
   }
 }
 
+// Auto-updater event handlers
+autoUpdater.on('checking-for-update', () => {
+  log.info('[Auto-Update] Checking for updates...');
+});
+
+autoUpdater.on('update-available', (info) => {
+  log.info('[Auto-Update] Update available:', info.version);
+  if (mainWindow) {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Update Available',
+      message: `Version ${info.version} is available!`,
+      detail: 'The update will download in the background. You will be notified when it is ready to install.',
+      buttons: ['OK']
+    });
+  }
+});
+
+autoUpdater.on('update-not-available', (info) => {
+  log.info('[Auto-Update] Update not available. Current version:', info.version);
+});
+
+autoUpdater.on('error', (err) => {
+  log.error('[Auto-Update] Error:', err);
+  // Don't show error dialogs to avoid annoying users
+  // Errors are logged for debugging
+});
+
+autoUpdater.on('download-progress', (progressObj) => {
+  const logMessage = `Download speed: ${progressObj.bytesPerSecond} - Downloaded ${progressObj.percent}% (${progressObj.transferred}/${progressObj.total})`;
+  log.info('[Auto-Update]', logMessage);
+});
+
+autoUpdater.on('update-downloaded', (info) => {
+  log.info('[Auto-Update] Update downloaded:', info.version);
+  if (mainWindow) {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Update Ready',
+      message: `Version ${info.version} has been downloaded and is ready to install.`,
+      detail: 'The application will restart to install the update.',
+      buttons: ['Restart Now', 'Later']
+    }).then((result) => {
+      if (result.response === 0) {
+        // User clicked "Restart Now"
+        autoUpdater.quitAndInstall(false, true);
+      }
+    });
+  }
+});
+
 app.whenReady().then(() => {
   createWindow();
+  
+  // Check for updates only in packaged/production app
+  if (app.isPackaged) {
+    log.info('[Auto-Update] Checking for updates on startup...');
+    
+    // Check for updates on startup (after 3 seconds to let app settle)
+    setTimeout(() => {
+      autoUpdater.checkForUpdatesAndNotify();
+    }, 3000);
+    
+    // Check for updates every hour
+    setInterval(() => {
+      log.info('[Auto-Update] Periodic update check...');
+      autoUpdater.checkForUpdatesAndNotify();
+    }, 60 * 60 * 1000); // Every 60 minutes
+  } else {
+    log.info('[Auto-Update] Skipping update check (development mode)');
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
