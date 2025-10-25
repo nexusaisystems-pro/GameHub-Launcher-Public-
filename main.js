@@ -705,8 +705,11 @@ async function handleProtocolUrl(url) {
     const token = urlObj.searchParams.get('token');
     
     if (token) {
-      // Store token
-      store.set('authToken', decodeURIComponent(token));
+      console.log('[Auth Callback] Received token from OAuth');
+      
+      // NOTE: URL parser already decoded the token, don't decode again!
+      // Store token (already decoded by URL parser)
+      store.set('authToken', token);
       
       // Set cookie in Electron session for authenticated requests
       const { session } = require('electron');
@@ -715,7 +718,7 @@ async function handleProtocolUrl(url) {
       await session.defaultSession.cookies.set({
         url: cookieUrl,
         name: 'connect.sid',
-        value: decodeURIComponent(token),
+        value: token, // Already decoded by URL parser
         httpOnly: true,
         secure: BACKEND_URL.startsWith('https'),
       });
@@ -724,7 +727,9 @@ async function handleProtocolUrl(url) {
       fetchUserProfile().then(user => {
         if (user) {
           store.set('authUser', user);
-          mainWindow.webContents.send('auth-success', { user, token: decodeURIComponent(token) });
+          mainWindow.webContents.send('auth-success', { user, token });
+        } else {
+          console.error('[Auth Callback] Failed to fetch user profile');
         }
       });
     }
@@ -735,21 +740,26 @@ async function handleProtocolUrl(url) {
     
     if (token) {
       console.log('[Launch] Received session token from web');
+      console.log('[Launch] Token value:', token);
       
-      // Store token
-      store.set('authToken', decodeURIComponent(token));
+      // NOTE: URL parser already decoded the token, don't decode again!
+      // Store token (already decoded by URL parser)
+      store.set('authToken', token);
       
       // Set cookie in Electron session for authenticated requests
       const { session } = require('electron');
       const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
       
+      console.log('[Launch] Setting cookie for URL:', cookieUrl);
       await session.defaultSession.cookies.set({
         url: cookieUrl,
         name: 'connect.sid',
-        value: decodeURIComponent(token),
+        value: token, // Already decoded by URL parser
         httpOnly: true,
         secure: BACKEND_URL.startsWith('https'),
       });
+      
+      console.log('[Launch] Cookie set, fetching user profile...');
       
       // Fetch user profile to auto-login
       fetchUserProfile().then(user => {
@@ -758,16 +768,22 @@ async function handleProtocolUrl(url) {
           console.log('[Launch] Auto-login successful:', user.email);
           
           // Notify frontend about successful login
-          mainWindow.webContents.send('auth-success', { user, token: decodeURIComponent(token) });
+          mainWindow.webContents.send('auth-success', { user, token });
           
           // Open browser to set desktop detection flag
           shell.openExternal(`${BACKEND_URL}/#/desktop-detected`);
+        } else {
+          console.error('[Launch] Failed to fetch user profile - session may be invalid');
         }
+      }).catch(err => {
+        console.error('[Launch] Error during auto-login:', err);
       });
       
       // Bring window to front
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    } else {
+      console.error('[Launch] No token provided in deep link');
     }
   } else if (url.startsWith('gamehub://join')) {
     // Handle join server request from web browser
