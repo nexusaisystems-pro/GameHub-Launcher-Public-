@@ -739,8 +739,10 @@ async function handleProtocolUrl(url) {
     const token = urlObj.searchParams.get('token');
     
     if (token) {
+      console.log('[Launch] ========== AUTO-LOGIN STARTING ==========');
       console.log('[Launch] Received session token from web');
-      console.log('[Launch] Token value:', token);
+      console.log('[Launch] Token (first 20 chars):', token.substring(0, 20) + '...');
+      console.log('[Launch] Backend URL:', BACKEND_URL);
       
       // NOTE: URL parser already decoded the token, don't decode again!
       // Store token (already decoded by URL parser)
@@ -751,21 +753,39 @@ async function handleProtocolUrl(url) {
       const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
       
       console.log('[Launch] Setting cookie for URL:', cookieUrl);
-      await session.defaultSession.cookies.set({
-        url: cookieUrl,
-        name: 'connect.sid',
-        value: token, // Already decoded by URL parser
-        httpOnly: true,
-        secure: BACKEND_URL.startsWith('https'),
-      });
       
-      console.log('[Launch] Cookie set, fetching user profile...');
+      try {
+        await session.defaultSession.cookies.set({
+          url: cookieUrl,
+          name: 'connect.sid',
+          value: token, // Already decoded by URL parser
+          httpOnly: true,
+          secure: BACKEND_URL.startsWith('https'),
+          sameSite: 'lax'
+        });
+        
+        console.log('[Launch] ✓ Cookie set successfully');
+        
+        // Verify cookie was set
+        const cookies = await session.defaultSession.cookies.get({ url: cookieUrl, name: 'connect.sid' });
+        if (cookies.length > 0) {
+          console.log('[Launch] ✓ Cookie verified in session store');
+          console.log('[Launch] Cookie value (first 20 chars):', cookies[0].value.substring(0, 20) + '...');
+        } else {
+          console.error('[Launch] ✗ Cookie NOT found in session store after setting!');
+        }
+      } catch (error) {
+        console.error('[Launch] ✗ Error setting cookie:', error);
+      }
+      
+      console.log('[Launch] Fetching user profile...');
       
       // Fetch user profile to auto-login
       fetchUserProfile().then(user => {
         if (user) {
           store.set('authUser', user);
-          console.log('[Launch] Auto-login successful:', user.email);
+          console.log('[Launch] ✓ Auto-login successful:', user.email);
+          console.log('[Launch] ========== AUTO-LOGIN COMPLETE ==========');
           
           // Notify frontend about successful login
           mainWindow.webContents.send('auth-success', { user, token });
@@ -773,10 +793,12 @@ async function handleProtocolUrl(url) {
           // Open browser to set desktop detection flag
           shell.openExternal(`${BACKEND_URL}/#/desktop-detected`);
         } else {
-          console.error('[Launch] Failed to fetch user profile - session may be invalid');
+          console.error('[Launch] ✗ Failed to fetch user profile - session may be invalid');
+          console.error('[Launch] ========== AUTO-LOGIN FAILED ==========');
         }
       }).catch(err => {
-        console.error('[Launch] Error during auto-login:', err);
+        console.error('[Launch] ✗ Error during auto-login:', err);
+        console.error('[Launch] ========== AUTO-LOGIN FAILED ==========');
       });
       
       // Bring window to front
@@ -857,6 +879,8 @@ async function fetchUserProfile() {
   try {
     const { net } = require('electron');
     
+    console.log('[fetchUserProfile] Making request to:', `${BACKEND_URL}/api/auth/user`);
+    
     return new Promise((resolve) => {
       const request = net.request({
         method: 'GET',
@@ -865,6 +889,9 @@ async function fetchUserProfile() {
       });
       
       request.on('response', (response) => {
+        console.log('[fetchUserProfile] Response status:', response.statusCode);
+        console.log('[fetchUserProfile] Response headers:', JSON.stringify(response.headers, null, 2));
+        
         let data = '';
         
         response.on('data', (chunk) => {
@@ -872,20 +899,26 @@ async function fetchUserProfile() {
         });
         
         response.on('end', () => {
+          console.log('[fetchUserProfile] Response body:', data);
+          
           if (response.statusCode === 200) {
             try {
-              resolve(JSON.parse(data));
+              const user = JSON.parse(data);
+              console.log('[fetchUserProfile] ✓ Successfully parsed user data:', user.email);
+              resolve(user);
             } catch (e) {
+              console.error('[fetchUserProfile] ✗ Error parsing response:', e);
               resolve(null);
             }
           } else {
+            console.error('[fetchUserProfile] ✗ Non-200 status code:', response.statusCode);
             resolve(null);
           }
         });
       });
       
       request.on('error', (error) => {
-        console.error('[Auth] Error fetching user:', error);
+        console.error('[fetchUserProfile] ✗ Request error:', error);
         resolve(null);
       });
       
