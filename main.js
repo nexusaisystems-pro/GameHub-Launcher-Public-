@@ -29,14 +29,7 @@ const BACKEND_URL = process.env.NODE_ENV === 'development'
   ? 'http://localhost:5000'
   : 'https://gamehublauncher.com';
 
-// Register custom protocol handler for auth callback
-if (process.defaultApp) {
-  if (process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient('gamehub', process.execPath, [path.resolve(process.argv[1])]);
-  }
-} else {
-  app.setAsDefaultProtocolClient('gamehub');
-}
+// Protocol registration will happen in app.whenReady() for Windows compatibility
 
 let mainWindow;
 let steamworks;
@@ -982,6 +975,31 @@ autoUpdater.on('update-downloaded', (info) => {
 });
 
 app.whenReady().then(() => {
+  // Register custom protocol handler for auth callback
+  // MUST be done after app is ready for Windows to properly register
+  let protocolRegistered = false;
+  if (process.defaultApp) {
+    if (process.argv.length >= 2) {
+      protocolRegistered = app.setAsDefaultProtocolClient('gamehub', process.execPath, [path.resolve(process.argv[1])]);
+    }
+  } else {
+    protocolRegistered = app.setAsDefaultProtocolClient('gamehub');
+  }
+  
+  if (protocolRegistered) {
+    console.log('[Protocol] ✓ Successfully registered gamehub:// protocol handler');
+  } else {
+    console.error('[Protocol] ✗ Failed to register gamehub:// protocol handler');
+    console.error('[Protocol] This will prevent Launch Desktop from working!');
+  }
+  
+  // Verify registration
+  if (app.isDefaultProtocolClient('gamehub')) {
+    console.log('[Protocol] ✓ Verified: gamehub:// protocol is registered');
+  } else {
+    console.error('[Protocol] ✗ Verification failed: gamehub:// protocol is NOT registered');
+  }
+  
   createWindow();
   
   // Check for updates only in packaged/production app
