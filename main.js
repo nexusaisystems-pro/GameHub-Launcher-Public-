@@ -618,13 +618,24 @@ ipcMain.handle('validate-session', async () => {
                 console.log('[Session] Valid session! User:', result.user.email);
                 resolve({ success: true, user: result.user });
               } else {
+                // Clear stale auth data
+                store.delete('authToken');
+                store.delete('authUser');
+                console.log('[Session] Session invalid, cleared auth data');
                 resolve({ success: false, error: 'Session invalid' });
               }
             } catch (e) {
+              // Clear stale auth data
+              store.delete('authToken');
+              store.delete('authUser');
+              console.log('[Session] Invalid response, cleared auth data');
               resolve({ success: false, error: 'Invalid response' });
             }
           } else {
-            console.log('[Session] Session validation failed, status:', response.statusCode);
+            // Clear stale auth data on non-200 response
+            store.delete('authToken');
+            store.delete('authUser');
+            console.log('[Session] Session validation failed, cleared auth data. Status:', response.statusCode);
             resolve({ success: false, error: 'Session expired or invalid' });
           }
         });
@@ -1051,12 +1062,19 @@ function stopCallbackServer() {
   }
 }
 
-// Fetch user profile from backend (cookie already set in session)
+// Fetch user profile from backend using Bearer token
 async function fetchUserProfile() {
   try {
     const { net } = require('electron');
+    const token = store.get('authToken');
+    
+    if (!token) {
+      console.error('[fetchUserProfile] ✗ No auth token available');
+      return null;
+    }
     
     console.log('[fetchUserProfile] Making request to:', `${BACKEND_URL}/api/auth/user`);
+    console.log('[fetchUserProfile] Using Bearer token authentication');
     
     return new Promise((resolve) => {
       const request = net.request({
@@ -1064,6 +1082,9 @@ async function fetchUserProfile() {
         url: `${BACKEND_URL}/api/auth/user`,
         session: require('electron').session.defaultSession
       });
+      
+      // Add Bearer token to Authorization header
+      request.setHeader('Authorization', `Bearer ${token}`);
       
       request.on('response', (response) => {
         console.log('[fetchUserProfile] Response status:', response.statusCode);
