@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { exec } = require('child_process');
 const Store = require('electron-store');
+const http = require('http');
 const https = require('https');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
@@ -34,6 +35,8 @@ const BACKEND_URL = process.env.NODE_ENV === 'development'
 let mainWindow;
 let steamworks;
 let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before window is ready
+let callbackServer = null; // Local HTTP server for OAuth callbacks
+let callbackServerTimeout = null; // Timeout to close server if no callback received
 
 // Initialize Steamworks if available
 function initSteam() {
@@ -505,10 +508,25 @@ ipcMain.handle('get-auth-user', async () => {
 });
 
 ipcMain.handle('open-login', async () => {
-  // Open browser to web login page with desktop callback
-  const loginUrl = `${BACKEND_URL}/api/login?desktop=true`;
-  shell.openExternal(loginUrl);
-  return { success: true };
+  try {
+    // Start local callback server first
+    console.log('[Auth] Starting callback server...');
+    const port = await startCallbackServer();
+    
+    // Open browser with localhost callback URL
+    const redirectUri = `http://localhost:${port}/callback`;
+    const loginUrl = `${BACKEND_URL}/api/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
+    
+    console.log('[Auth] Opening browser for login...');
+    console.log('[Auth] Redirect URI:', redirectUri);
+    
+    shell.openExternal(loginUrl);
+    
+    return { success: true, port };
+  } catch (error) {
+    console.error('[Auth] Failed to start callback server:', error);
+    return { success: false, error: error.message };
+  }
 });
 
 ipcMain.handle('logout', async () => {
@@ -864,6 +882,172 @@ if (process.platform === 'win32' || process.platform === 'linux') {
     app.whenReady().then(() => {
       setTimeout(() => handleProtocolUrl(url), 1000); // Wait for window to be ready
     });
+  }
+}
+
+// Start local HTTP server to receive OAuth callback
+// Returns promise that resolves when server is ready or rejects if port unavailable
+function startCallbackServer() {
+  return new Promise((resolve, reject) => {
+    // Try ports 3000-3005 in case 3000 is busy
+    let port = 3000;
+    const maxPort = 3005;
+    
+    function tryPort(portNum) {
+      console.log(`[Callback Server] Attempting to start on port ${portNum}...`);
+      
+      const server = http.createServer(async (req, res) => {
+        const url = new URL(req.url, `http://localhost:${portNum}`);
+        
+        console.log(`[Callback Server] Received request: ${url.pathname}`);
+        
+        if (url.pathname === '/callback') {
+          const token = url.searchParams.get('token');
+          
+          if (!token) {
+            console.error('[Callback Server] No token in callback URL');
+            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.end('<html><body><h1>Error: No token received</h1><p>Please close this window and try again.</p></body></html>');
+            return;
+          }
+          
+          console.log('[Callback Server] ========== OAUTH CALLBACK RECEIVED ==========');
+          console.log('[Callback Server] Token received (first 20 chars):', token.substring(0, 20) + '...');
+          
+          try {
+            // Store token
+            store.set('authToken', token);
+            
+            // Set cookie in Electron session
+            const { session } = require('electron');
+            const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
+            
+            await session.defaultSession.cookies.set({
+              url: cookieUrl,
+              name: 'connect.sid',
+              value: token,
+              httpOnly: true,
+              secure: BACKEND_URL.startsWith('https'),
+              sameSite: 'lax'
+            });
+            
+            console.log('[Callback Server] ✓ Cookie set successfully');
+            
+            // Fetch user profile
+            const user = await fetchUserProfile();
+            
+            if (user) {
+              store.set('authUser', user);
+              console.log('[Callback Server] ✓ Authentication successful:', user.email);
+              
+              // Notify frontend
+              if (mainWindow) {
+                mainWindow.webContents.send('auth-success', { user, token });
+              }
+              
+              // Send success page to browser
+              res.writeHead(200, { 'Content-Type': 'text/html' });
+              res.end(`
+                <html>
+                <head>
+                  <style>
+                    body { font-family: system-ui; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+                    .container { background: white; padding: 40px; border-radius: 12px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.2); }
+                    h1 { color: #667eea; margin: 0 0 10px 0; }
+                    p { color: #666; margin: 10px 0; }
+                    .checkmark { color: #10b981; font-size: 48px; margin-bottom: 10px; }
+                  </style>
+                </head>
+                <body>
+                  <div class="container">
+                    <div class="checkmark">✓</div>
+                    <h1>Authentication Successful!</h1>
+                    <p>Logged in as <strong>${user.email}</strong></p>
+                    <p>You can close this window and return to GameHub Launcher.</p>
+                  </div>
+                  <script>setTimeout(() => window.close(), 3000);</script>
+                </body>
+                </html>
+              `);
+              
+              console.log('[Callback Server] ========== AUTHENTICATION COMPLETE ==========');
+            } else {
+              console.error('[Callback Server] ✗ Failed to fetch user profile');
+              res.writeHead(500, { 'Content-Type': 'text/html' });
+              res.end('<html><body><h1>Error: Authentication failed</h1><p>Could not fetch user profile. Please try again.</p></body></html>');
+            }
+            
+          } catch (error) {
+            console.error('[Callback Server] ✗ Error during authentication:', error);
+            res.writeHead(500, { 'Content-Type': 'text/html' });
+            res.end(`<html><body><h1>Error: ${error.message}</h1><p>Please close this window and try again.</p></body></html>`);
+          }
+          
+          // Shutdown server after handling callback
+          if (callbackServerTimeout) {
+            clearTimeout(callbackServerTimeout);
+          }
+          
+          setTimeout(() => {
+            stopCallbackServer();
+          }, 2000); // Give time for response to be sent
+          
+        } else {
+          // Unknown path
+          res.writeHead(404, { 'Content-Type': 'text/plain' });
+          res.end('Not Found');
+        }
+      });
+      
+      server.on('error', (err) => {
+        if (err.code === 'EADDRINUSE') {
+          console.log(`[Callback Server] Port ${portNum} is in use, trying next port...`);
+          if (portNum < maxPort) {
+            tryPort(portNum + 1);
+          } else {
+            console.error('[Callback Server] ✗ All ports (3000-3005) are in use');
+            reject(new Error('All callback server ports are in use'));
+          }
+        } else {
+          console.error('[Callback Server] ✗ Server error:', err);
+          reject(err);
+        }
+      });
+      
+      server.listen(portNum, 'localhost', () => {
+        console.log(`[Callback Server] ✓ Server started on http://localhost:${portNum}/callback`);
+        callbackServer = { server, port: portNum };
+        
+        // Set timeout to auto-close server if no callback received within 5 minutes
+        callbackServerTimeout = setTimeout(() => {
+          console.log('[Callback Server] Timeout - no callback received in 5 minutes, shutting down');
+          stopCallbackServer();
+          if (mainWindow) {
+            mainWindow.webContents.send('auth-timeout', { message: 'Login timeout - please try again' });
+          }
+        }, 5 * 60 * 1000);
+        
+        resolve(portNum);
+      });
+    }
+    
+    tryPort(port);
+  });
+}
+
+// Stop the callback server
+function stopCallbackServer() {
+  if (callbackServer) {
+    console.log('[Callback Server] Shutting down server...');
+    callbackServer.server.close(() => {
+      console.log('[Callback Server] ✓ Server stopped');
+    });
+    callbackServer = null;
+  }
+  
+  if (callbackServerTimeout) {
+    clearTimeout(callbackServerTimeout);
+    callbackServerTimeout = null;
   }
 }
 
