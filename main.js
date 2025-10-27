@@ -19,6 +19,7 @@ const store = new Store({
     steamPath: null,
     favorites: [],
     latestJoined: [],
+    watchlist: [],
     additionalParameters: '',
     authToken: null,
     authUser: null
@@ -495,6 +496,70 @@ ipcMain.handle('save-settings', async (event, settings) => {
   Object.keys(settings).forEach(key => {
     store.set(key, settings[key]);
   });
+  return { success: true };
+});
+
+// Favorites & Watchlist IPC handlers
+ipcMain.handle('get-favorites', async () => {
+  const favorites = store.get('favorites', []);
+  const latestJoined = store.get('latestJoined', []);
+  const watchlist = store.get('watchlist', []);
+  
+  // Convert latestJoined objects to strings for frontend compatibility
+  // latestJoined format: [{ joined: ISO timestamp, endpoint: { ip, port } }]
+  // Frontend expects: ["ip:port", ...]
+  const recentStrings = latestJoined.map(entry => {
+    if (typeof entry === 'string') return entry; // Already a string
+    if (entry.endpoint && entry.endpoint.ip && entry.endpoint.port) {
+      return `${entry.endpoint.ip}:${entry.endpoint.port}`;
+    }
+    return null;
+  }).filter(Boolean);
+  
+  return {
+    favorites,
+    recent: recentStrings,
+    watchlist
+  };
+});
+
+ipcMain.handle('save-favorites', async (event, data) => {
+  if (data.favorites !== undefined) {
+    store.set('favorites', data.favorites);
+  }
+  if (data.recent !== undefined) {
+    // Frontend sends strings ["ip:port"], convert to object format for metadata retention
+    // Keep the object format: { joined: ISO timestamp, endpoint: { ip, port } }
+    const existingRecent = store.get('latestJoined', []);
+    const updatedRecent = data.recent.map(serverAddress => {
+      // Check if we already have this server with timestamp
+      const existing = existingRecent.find(entry => {
+        if (typeof entry === 'string') return entry === serverAddress;
+        if (entry.endpoint) {
+          const entryAddress = `${entry.endpoint.ip}:${entry.endpoint.port}`;
+          return entryAddress === serverAddress;
+        }
+        return false;
+      });
+      
+      if (existing && typeof existing !== 'string') {
+        // Preserve existing entry with timestamp
+        return existing;
+      }
+      
+      // Create new entry
+      const [ip, port] = serverAddress.split(':');
+      return {
+        joined: new Date().toISOString(),
+        endpoint: { ip, port: parseInt(port) || 2302 }
+      };
+    });
+    
+    store.set('latestJoined', updatedRecent);
+  }
+  if (data.watchlist !== undefined) {
+    store.set('watchlist', data.watchlist);
+  }
   return { success: true };
 });
 

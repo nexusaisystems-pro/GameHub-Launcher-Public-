@@ -33,6 +33,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
   
+  // Favorites & Watchlist (for desktop local storage)
+  getFavorites: () => ipcRenderer.invoke('get-favorites'),
+  saveFavorites: (data) => ipcRenderer.invoke('save-favorites', data),
+  
   // Auth
   getAuthToken: () => ipcRenderer.invoke('get-auth-token'),
   getAuthUser: () => ipcRenderer.invoke('get-auth-user'),
