@@ -276,65 +276,82 @@ async function refreshSingleMod(steamPath, workshopId) {
   };
 }
 
-// Launch DayZ with mods
-function launchDayZ(serverAddress, requiredMods) {
-  try {
-    const steamPath = store.get('steamPath');
-    
-    if (!steamPath) {
-      console.error('[Launch] No Steam path configured');
-      return { success: false, error: 'Steam path not configured' };
-    }
-
-    const installedMods = scanInstalledMods(steamPath);
-    
-    // Build mod paths from installed mods
-    const modPaths = requiredMods.map(reqMod => {
-      const installed = installedMods.find(m => m.workshopId === reqMod.steamWorkshopId.toString());
-      if (installed) {
-        // Use actual installed path
-        return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+// Launch DayZ with mods - Returns a Promise
+async function launchDayZ(serverAddress, requiredMods) {
+  return new Promise((resolve) => {
+    try {
+      const steamPath = store.get('steamPath');
+      
+      if (!steamPath) {
+        console.error('[Launch] No Steam path configured');
+        resolve({ success: false, error: 'Steam path not configured' });
+        return;
       }
-      // Fallback to workshop ID if not found in scan
-      return `${steamPath}/steamapps/workshop/content/221100/${reqMod.steamWorkshopId}`;
-    });
-    
-    const modString = modPaths.length > 0 ? modPaths.join(';') : '';
-    const additionalParams = store.get('additionalParameters', '');
-    
-    // Build launch command
-    const params = [
-      modString ? `-mod=${modString}` : '',
-      `-connect=${serverAddress}`,
-      additionalParams
-    ].filter(Boolean).join(' ');
 
-    // Launch via Steam protocol
-    const launchUrl = `steam://run/221100//${params}`;
-    
-    console.log('[Launch] Launching DayZ...');
-    console.log('[Launch] URL:', launchUrl);
-    console.log('[Launch] Mod count:', modPaths.length);
-    console.log('[Launch] Server:', serverAddress);
-    
-    const command = process.platform === 'win32' 
-      ? `start "" "${launchUrl}"`
-      : `open "${launchUrl}"`;
-    
-    // Execute launch command
-    exec(command, (error) => {
-      if (error) {
-        console.error('[Launch] Exec error:', error);
+      const installedMods = scanInstalledMods(steamPath);
+      
+      // Build mod paths from installed mods
+      const modPaths = requiredMods.map(reqMod => {
+        const installed = installedMods.find(m => m.workshopId === reqMod.steamWorkshopId.toString());
+        if (installed) {
+          // Use actual installed path
+          return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+        }
+        // Fallback to workshop ID if not found in scan
+        return `${steamPath}/steamapps/workshop/content/221100/${reqMod.steamWorkshopId}`;
+      });
+      
+      const modString = modPaths.length > 0 ? modPaths.join(';') : '';
+      const additionalParams = store.get('additionalParameters', '');
+      
+      // Build launch command
+      const params = [
+        modString ? `-mod=${modString}` : '',
+        `-connect=${serverAddress}`,
+        additionalParams
+      ].filter(Boolean).join(' ');
+
+      // Launch via Steam protocol
+      const launchUrl = `steam://run/221100//${params}`;
+      
+      console.log('[Launch] Launching DayZ...');
+      console.log('[Launch] URL:', launchUrl);
+      console.log('[Launch] Mod count:', modPaths.length);
+      console.log('[Launch] Server:', serverAddress);
+      
+      // Platform-specific launch command
+      let command;
+      if (process.platform === 'win32') {
+        command = `start "" "${launchUrl}"`;
+      } else if (process.platform === 'darwin') {
+        command = `open "${launchUrl}"`;
       } else {
-        console.log('[Launch] Command executed successfully');
+        // Linux - use xdg-open
+        command = `xdg-open "${launchUrl}"`;
       }
-    });
-
-    return { success: true };
-  } catch (error) {
-    console.error('[Launch] Exception:', error);
-    return { success: false, error: error.message };
-  }
+      
+      console.log('[Launch] Command:', command);
+      
+      // Execute launch command and wait for result
+      exec(command, (error, stdout, stderr) => {
+        if (error) {
+          console.error('[Launch] Exec error:', error);
+          console.error('[Launch] stderr:', stderr);
+          resolve({ 
+            success: false, 
+            error: `Failed to launch game: ${error.message}. Make sure Steam is installed and running.` 
+          });
+        } else {
+          console.log('[Launch] Command executed successfully');
+          if (stdout) console.log('[Launch] stdout:', stdout);
+          resolve({ success: true });
+        }
+      });
+    } catch (error) {
+      console.error('[Launch] Exception:', error);
+      resolve({ success: false, error: error.message });
+    }
+  });
 }
 
 function createWindow() {
@@ -441,8 +458,8 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
 
     console.log('[Launch] All mods present, launching game...');
 
-    // All mods installed, launch
-    const launchResult = launchDayZ(serverAddress, requiredMods);
+    // All mods installed, launch (await the promise)
+    const launchResult = await launchDayZ(serverAddress, requiredMods);
     
     if (!launchResult.success) {
       return {
