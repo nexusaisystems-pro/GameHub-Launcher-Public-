@@ -278,45 +278,63 @@ async function refreshSingleMod(steamPath, workshopId) {
 
 // Launch DayZ with mods
 function launchDayZ(serverAddress, requiredMods) {
-  const steamPath = store.get('steamPath');
-  const installedMods = scanInstalledMods(steamPath);
-  
-  // Build mod paths from installed mods
-  const modPaths = requiredMods.map(reqMod => {
-    const installed = installedMods.find(m => m.workshopId === reqMod.steamWorkshopId.toString());
-    if (installed) {
-      // Use actual installed path
-      return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
-    }
-    // Fallback to workshop ID if not found in scan
-    return `${steamPath}/steamapps/workshop/content/221100/${reqMod.steamWorkshopId}`;
-  });
-  
-  const modString = modPaths.join(';');
-  const additionalParams = store.get('additionalParameters', '');
-  
-  // Build launch command
-  const params = [
-    `-mod=${modString}`,
-    `-connect=${serverAddress}`,
-    additionalParams
-  ].filter(Boolean).join(' ');
-
-  // Launch via Steam protocol
-  const launchUrl = `steam://run/221100//${params}`;
-  
-  console.log('[Launch]', launchUrl);
-  console.log('[Launch] Mod paths:', modPaths);
-  
-  const command = process.platform === 'win32' 
-    ? `start "" "${launchUrl}"`
-    : `open "${launchUrl}"`;
+  try {
+    const steamPath = store.get('steamPath');
     
-  exec(command, (error) => {
-    if (error) {
-      console.error('[Launch] Error:', error);
+    if (!steamPath) {
+      console.error('[Launch] No Steam path configured');
+      return { success: false, error: 'Steam path not configured' };
     }
-  });
+
+    const installedMods = scanInstalledMods(steamPath);
+    
+    // Build mod paths from installed mods
+    const modPaths = requiredMods.map(reqMod => {
+      const installed = installedMods.find(m => m.workshopId === reqMod.steamWorkshopId.toString());
+      if (installed) {
+        // Use actual installed path
+        return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+      }
+      // Fallback to workshop ID if not found in scan
+      return `${steamPath}/steamapps/workshop/content/221100/${reqMod.steamWorkshopId}`;
+    });
+    
+    const modString = modPaths.length > 0 ? modPaths.join(';') : '';
+    const additionalParams = store.get('additionalParameters', '');
+    
+    // Build launch command
+    const params = [
+      modString ? `-mod=${modString}` : '',
+      `-connect=${serverAddress}`,
+      additionalParams
+    ].filter(Boolean).join(' ');
+
+    // Launch via Steam protocol
+    const launchUrl = `steam://run/221100//${params}`;
+    
+    console.log('[Launch] Launching DayZ...');
+    console.log('[Launch] URL:', launchUrl);
+    console.log('[Launch] Mod count:', modPaths.length);
+    console.log('[Launch] Server:', serverAddress);
+    
+    const command = process.platform === 'win32' 
+      ? `start "" "${launchUrl}"`
+      : `open "${launchUrl}"`;
+    
+    // Execute launch command
+    exec(command, (error) => {
+      if (error) {
+        console.error('[Launch] Exec error:', error);
+      } else {
+        console.log('[Launch] Command executed successfully');
+      }
+    });
+
+    return { success: true };
+  } catch (error) {
+    console.error('[Launch] Exception:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 function createWindow() {
@@ -380,8 +398,32 @@ ipcMain.handle('get-installed-mods', async () => {
 
 ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) => {
   try {
-    const installedMods = scanInstalledMods(store.get('steamPath'));
+    console.log('[Launch] Received launch request:', { serverAddress, modCount: requiredMods?.length || 0 });
+    
+    // Validate Steam path
+    const steamPath = store.get('steamPath');
+    if (!steamPath) {
+      console.error('[Launch] Steam path not configured');
+      return {
+        canLaunch: false,
+        error: 'Steam installation not found. Please configure Steam path in settings.'
+      };
+    }
+
+    if (!fs.existsSync(steamPath)) {
+      console.error('[Launch] Steam path does not exist:', steamPath);
+      return {
+        canLaunch: false,
+        error: `Steam path not found: ${steamPath}. Please verify Steam is installed.`
+      };
+    }
+
+    console.log('[Launch] Steam path validated:', steamPath);
+
+    // Scan installed mods
+    const installedMods = scanInstalledMods(steamPath);
     const installedIds = installedMods.map(m => m.workshopId);
+    console.log('[Launch] Found installed mods:', installedIds.length);
     
     // Find missing mods
     const missing = requiredMods.filter(mod => 
@@ -389,6 +431,7 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     );
 
     if (missing.length > 0) {
+      console.log('[Launch] Missing mods:', missing.length);
       // Return missing mods info
       return {
         canLaunch: false,
@@ -396,8 +439,17 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       };
     }
 
+    console.log('[Launch] All mods present, launching game...');
+
     // All mods installed, launch
-    launchDayZ(serverAddress, requiredMods);
+    const launchResult = launchDayZ(serverAddress, requiredMods);
+    
+    if (!launchResult.success) {
+      return {
+        canLaunch: false,
+        error: launchResult.error
+      };
+    }
     
     // Save to recent
     const latestJoined = store.get('latestJoined', []);
@@ -408,6 +460,7 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     });
     store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
 
+    console.log('[Launch] Launch successful');
     return {
       canLaunch: true,
       missingMods: []
@@ -416,7 +469,7 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     console.error('[Launch] Error:', error);
     return {
       canLaunch: false,
-      error: error.message
+      error: error.message || 'Unknown error during launch'
     };
   }
 });
