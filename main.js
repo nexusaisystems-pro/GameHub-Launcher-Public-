@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { exec } = require('child_process');
+const { exec, spawn } = require('child_process');
 const Store = require('electron-store');
 const http = require('http');
 const https = require('https');
@@ -294,6 +294,14 @@ async function launchDayZ(serverAddress, requiredMods) {
         return;
       }
 
+      // Find steam.exe
+      const steamExe = path.join(steamPath, 'steam.exe');
+      if (!fs.existsSync(steamExe)) {
+        console.error('[Launch] steam.exe not found at:', steamExe);
+        resolve({ success: false, error: 'steam.exe not found. Please verify Steam installation.' });
+        return;
+      }
+
       const installedMods = scanInstalledMods(steamPath);
       
       // Build mod paths from installed mods
@@ -307,37 +315,57 @@ async function launchDayZ(serverAddress, requiredMods) {
         return `${steamPath}/steamapps/workshop/content/221100/${reqMod.steamWorkshopId}`;
       });
       
-      const modString = modPaths.length > 0 ? modPaths.join(';') : '';
       const additionalParams = store.get('additionalParameters', '');
       
-      // Build launch command
-      const params = [
-        modString ? `-mod=${modString}` : '',
-        `-connect=${serverAddress}`,
-        additionalParams
-      ].filter(Boolean).join(' ');
-
-      // Launch via Steam protocol
-      const launchUrl = `steam://run/221100//${params}`;
+      // Build launch arguments for steam.exe -applaunch
+      const args = ['-applaunch', '221100'];
       
-      console.log('[Launch] Launching DayZ...');
-      console.log('[Launch] URL:', launchUrl);
+      // Add connect parameter
+      args.push(`-connect=${serverAddress}`);
+      
+      // Add mod parameter if there are mods
+      if (modPaths.length > 0) {
+        const modString = modPaths.join(';');
+        args.push(`-mod=${modString}`);
+      }
+      
+      // Add additional parameters if configured (split into separate arguments)
+      if (additionalParams && additionalParams.trim()) {
+        // Simple split by spaces, handling quoted strings
+        const additionalArgs = additionalParams.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+        args.push(...additionalArgs.map(arg => arg.replace(/^"(.*)"$/, '$1')));
+      }
+      
+      console.log('[Launch] Launching DayZ via steam.exe...');
+      console.log('[Launch] Steam exe:', steamExe);
+      console.log('[Launch] Arguments:', args.join(' '));
       console.log('[Launch] Mod count:', modPaths.length);
       console.log('[Launch] Server:', serverAddress);
       
-      // Use Electron's shell.openExternal for reliable protocol URL handling
-      shell.openExternal(launchUrl)
-        .then(() => {
-          console.log('[Launch] Successfully opened Steam protocol URL');
-          resolve({ success: true });
-        })
-        .catch((error) => {
-          console.error('[Launch] Failed to open Steam URL:', error);
-          resolve({ 
-            success: false, 
-            error: `Failed to launch game: ${error.message}. Make sure Steam is installed and running.` 
-          });
+      // Launch using spawn for proper process handling
+      const steamProcess = spawn(steamExe, args, {
+        detached: true,
+        stdio: 'ignore'
+      });
+      
+      // Unref so parent process can exit independently
+      steamProcess.unref();
+      
+      // Handle spawn errors
+      steamProcess.on('error', (error) => {
+        console.error('[Launch] Failed to spawn steam.exe:', error);
+        resolve({ 
+          success: false, 
+          error: `Failed to launch Steam: ${error.message}` 
         });
+      });
+      
+      // Consider it successful if spawn doesn't immediately error
+      steamProcess.on('spawn', () => {
+        console.log('[Launch] Steam process spawned successfully');
+        resolve({ success: true });
+      });
+      
     } catch (error) {
       console.error('[Launch] Exception:', error);
       resolve({ success: false, error: error.message });
