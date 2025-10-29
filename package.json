@@ -1,6 +1,6 @@
 {
   "name": "gamehub-launcher-desktop",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "main": "main.js",
   "description": "GameHub Launcher - Desktop Application"
 }

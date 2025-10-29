@@ -325,34 +325,19 @@ async function launchDayZ(serverAddress, requiredMods) {
       console.log('[Launch] Mod count:', modPaths.length);
       console.log('[Launch] Server:', serverAddress);
       
-      // Platform-specific launch command
-      let command;
-      if (process.platform === 'win32') {
-        command = `start "" "${launchUrl}"`;
-      } else if (process.platform === 'darwin') {
-        command = `open "${launchUrl}"`;
-      } else {
-        // Linux - use xdg-open
-        command = `xdg-open "${launchUrl}"`;
-      }
-      
-      console.log('[Launch] Command:', command);
-      
-      // Execute launch command and wait for result
-      exec(command, (error, stdout, stderr) => {
-        if (error) {
-          console.error('[Launch] Exec error:', error);
-          console.error('[Launch] stderr:', stderr);
+      // Use Electron's shell.openExternal for reliable protocol URL handling
+      shell.openExternal(launchUrl)
+        .then(() => {
+          console.log('[Launch] Successfully opened Steam protocol URL');
+          resolve({ success: true });
+        })
+        .catch((error) => {
+          console.error('[Launch] Failed to open Steam URL:', error);
           resolve({ 
             success: false, 
             error: `Failed to launch game: ${error.message}. Make sure Steam is installed and running.` 
           });
-        } else {
-          console.log('[Launch] Command executed successfully');
-          if (stdout) console.log('[Launch] stdout:', stdout);
-          resolve({ success: true });
-        }
-      });
+        });
     } catch (error) {
       console.error('[Launch] Exception:', error);
       resolve({ success: false, error: error.message });
