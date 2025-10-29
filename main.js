@@ -283,39 +283,139 @@ async function refreshSingleMod(steamPath, workshopId) {
   };
 }
 
-// Query server for mod list using A2S protocol
-async function queryServerMods(serverAddress) {
-  try {
-    console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
+// Normalize mod name for matching
+function normalizeModName(name) {
+  if (!name) return '';
+  
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '') // Remove all special characters and spaces
+    .trim();
+}
+
+// Common mod abbreviations and their full names
+const MOD_ABBREVIATIONS = {
+  'bbp': 'basebuildingplus',
+  'cf': 'communityframework',
+  'dabs': 'dabsframework',
+  'expansion': 'dayzexpansion',
+  'trader': 'dayzexpansionmarket',
+  'dzeditor': 'dayzeditorloader',
+  'gamelabs': 'gamelabs'
+};
+
+// Fuzzy match server mod name to installed mods
+function matchModByName(serverModName, installedMods) {
+  if (!serverModName || !installedMods || installedMods.length === 0) {
+    return null;
+  }
+  
+  const normalizedSearch = normalizeModName(serverModName);
+  
+  // Check abbreviations first
+  const expandedSearch = MOD_ABBREVIATIONS[normalizedSearch] || normalizedSearch;
+  
+  let bestMatch = null;
+  let bestScore = 0;
+  
+  for (const mod of installedMods) {
+    const normalizedModName = normalizeModName(mod.name);
     
-    // Query server rules using steam-server-query library
-    const result = await queryGameServerRules(serverAddress);
+    // Calculate similarity score
+    let score = 0;
     
-    console.log(`[A2S Query] Received ${result.ruleCount} rules from server`);
-    
-    // Extract workshop IDs from server rules
-    // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
-    const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
-    
-    if (!modIdsRule || !modIdsRule.value) {
-      console.log('[A2S Query] Server has no mods or modIds rule not found');
-      return { success: true, mods: [] };
+    // Exact match
+    if (normalizedModName === expandedSearch || normalizedModName === normalizedSearch) {
+      score = 100;
+    }
+    // Contains full search term
+    else if (normalizedModName.includes(expandedSearch) || normalizedModName.includes(normalizedSearch)) {
+      score = 80;
+    }
+    // Search term contains mod name (for abbreviations)
+    else if (expandedSearch.includes(normalizedModName) || normalizedSearch.includes(normalizedModName)) {
+      score = 70;
+    }
+    // Word boundary matching - split into words and check overlap
+    else {
+      const searchWords = expandedSearch.match(/[a-z0-9]+/g) || [];
+      const modWords = normalizedModName.match(/[a-z0-9]+/g) || [];
+      
+      const matchingWords = searchWords.filter(w => modWords.some(mw => mw.includes(w) || w.includes(mw)));
+      if (matchingWords.length > 0) {
+        score = (matchingWords.length / Math.max(searchWords.length, modWords.length)) * 60;
+      }
     }
     
-    const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
-    console.log(`[A2S Query] Found ${workshopIds.length} mods via A2S:`, workshopIds);
+    // Prefer exact length matches
+    if (score > 0 && Math.abs(normalizedModName.length - expandedSearch.length) < 3) {
+      score += 10;
+    }
     
-    const mods = workshopIds.map(id => ({
-      name: `Mod_${id}`,
-      steamWorkshopId: parseInt(id.trim())
-    }));
-    
-    return { success: true, mods };
-  } catch (error) {
-    console.error('[A2S Query] Failed to query server:', error.message);
-    // Don't fail completely - just return empty mods
-    return { success: false, mods: [], error: error.message };
+    if (score > bestScore) {
+      bestScore = score;
+      bestMatch = mod;
+    }
   }
+  
+  // Only return matches with decent confidence (>50%)
+  if (bestScore > 50) {
+    console.log(`[Mod Matcher] Matched "${serverModName}" to "${bestMatch.name}" (score: ${bestScore})`);
+    return bestMatch;
+  }
+  
+  console.log(`[Mod Matcher] No confident match for "${serverModName}" (best score: ${bestScore})`);
+  return null;
+}
+
+// Query server for mod list using A2S protocol with retry
+async function queryServerMods(serverAddress) {
+  const maxRetries = 3;
+  const retryDelay = 1000; // 1 second
+  
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      console.log(`[A2S Query] Querying server ${serverAddress} for mod list... (attempt ${attempt}/${maxRetries})`);
+      
+      // Query server rules using steam-server-query library with timeout
+      const result = await queryGameServerRules(serverAddress, {
+        timeout: 3000 // 3 second timeout
+      });
+      
+      console.log(`[A2S Query] Received ${result.ruleCount} rules from server`);
+      
+      // Extract workshop IDs from server rules
+      // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
+      const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
+      
+      if (!modIdsRule || !modIdsRule.value) {
+        console.log('[A2S Query] Server has no mods or modIds rule not found');
+        return { success: true, mods: [] };
+      }
+      
+      const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
+      console.log(`[A2S Query] Found ${workshopIds.length} mods via A2S:`, workshopIds.slice(0, 10));
+      
+      const mods = workshopIds.map(id => ({
+        name: `Mod_${id}`,
+        steamWorkshopId: parseInt(id.trim())
+      }));
+      
+      return { success: true, mods };
+    } catch (error) {
+      console.error(`[A2S Query] Attempt ${attempt} failed:`, error.message);
+      
+      // If this wasn't the last attempt, wait before retrying
+      if (attempt < maxRetries) {
+        console.log(`[A2S Query] Retrying in ${retryDelay}ms...`);
+        await new Promise(resolve => setTimeout(resolve, retryDelay));
+      }
+    }
+  }
+  
+  // All retries failed
+  console.error('[A2S Query] All retry attempts exhausted');
+  return { success: false, mods: [], error: 'Failed to query server after multiple attempts' };
 }
 
 // Launch DayZ with mods - Returns a Promise
@@ -339,25 +439,44 @@ async function launchDayZ(serverAddress, requiredMods) {
       }
 
       const installedMods = scanInstalledMods(steamPath);
+      console.log(`[Launch] Found ${installedMods.length} installed mods`);
       
-      // Build mod paths from installed mods
+      // Build mod paths from installed mods with name matching fallback
       const modPaths = requiredMods.map(reqMod => {
         // Normalize workshop ID (handle both steamWorkshopId and workshopId fields)
         const workshopId = (reqMod.steamWorkshopId || reqMod.workshopId || '').toString();
         
-        if (!workshopId) {
-          console.warn('[Launch] Mod missing workshop ID:', reqMod);
-          return null;
+        // Try to find by workshop ID first
+        if (workshopId) {
+          const installed = installedMods.find(m => m.workshopId === workshopId);
+          if (installed) {
+            console.log(`[Launch] ✓ Found mod by ID: ${reqMod.name || workshopId} → ${installed.name}`);
+            return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+          }
+          // Fallback to workshop ID if not found in scan
+          console.log(`[Launch] Using workshop ID directly: ${workshopId}`);
+          return `${steamPath}/steamapps/workshop/content/221100/${workshopId}`;
         }
         
-        const installed = installedMods.find(m => m.workshopId === workshopId);
-        if (installed) {
-          // Use actual installed path
-          return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+        // Workshop ID missing - try name matching
+        if (reqMod.name) {
+          console.log(`[Launch] Mod missing workshop ID, trying name match: "${reqMod.name}"`);
+          const matched = matchModByName(reqMod.name, installedMods);
+          
+          if (matched) {
+            console.log(`[Launch] ✓ Matched by name: "${reqMod.name}" → "${matched.name}" (ID: ${matched.workshopId})`);
+            return `${steamPath}/steamapps/workshop/content/221100/${matched.workshopId}`;
+          } else {
+            console.warn(`[Launch] ✗ Could not match mod: "${reqMod.name}"`);
+            return null;
+          }
         }
-        // Fallback to workshop ID if not found in scan
-        return `${steamPath}/steamapps/workshop/content/221100/${workshopId}`;
+        
+        console.warn('[Launch] ✗ Mod has no workshop ID or name:', reqMod);
+        return null;
       }).filter(Boolean); // Remove any null entries
+      
+      console.log(`[Launch] Successfully resolved ${modPaths.length}/${requiredMods.length} mods`);
       
       const additionalParams = store.get('additionalParameters', '');
       
