@@ -12,6 +12,12 @@ const log = require('electron-log');
 log.transports.file.level = 'info';
 autoUpdater.logger = log;
 
+// Redirect console to electron-log so all logs write to file
+console.log = log.log.bind(log);
+console.error = log.error.bind(log);
+console.warn = log.warn.bind(log);
+console.info = log.info.bind(log);
+
 // Initialize settings store (like DZSA's settings.json)
 const store = new Store({
   defaults: {
