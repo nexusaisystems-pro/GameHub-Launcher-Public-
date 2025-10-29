@@ -7,7 +7,7 @@ const http = require('http');
 const https = require('https');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
-const gamedig = require('steam-server-query');
+const { queryGameServerRules } = require('steam-server-query');
 
 // Configure logging for auto-updater
 log.transports.file.level = 'info';
@@ -285,46 +285,37 @@ async function refreshSingleMod(steamPath, workshopId) {
 
 // Query server for mod list using A2S protocol
 async function queryServerMods(serverAddress) {
-  return new Promise((resolve) => {
-    try {
-      const [host, port] = serverAddress.split(':');
-      const queryPort = parseInt(port) + 1; // A2S query port is typically game port + 1
-      
-      console.log(`[A2S Query] Querying server ${host}:${queryPort} for mod list...`);
-      
-      gamedig.queryRules(host, queryPort, (error, rules) => {
-        if (error) {
-          console.error('[A2S Query] Failed to query server:', error.message);
-          // Don't fail completely - just return empty mods
-          resolve({ success: false, mods: [], error: error.message });
-          return;
-        }
-        
-        // Extract workshop IDs from server rules
-        // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
-        const modIdsRule = rules.find(r => r.name === 'modIds' || r.name === 'modid');
-        
-        if (!modIdsRule || !modIdsRule.value) {
-          console.log('[A2S Query] Server has no mods or modIds rule not found');
-          resolve({ success: true, mods: [] });
-          return;
-        }
-        
-        const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
-        console.log(`[A2S Query] Found ${workshopIds.length} mods via A2S:`, workshopIds);
-        
-        const mods = workshopIds.map(id => ({
-          name: `Mod_${id}`,
-          steamWorkshopId: parseInt(id.trim())
-        }));
-        
-        resolve({ success: true, mods });
-      });
-    } catch (error) {
-      console.error('[A2S Query] Exception:', error);
-      resolve({ success: false, mods: [], error: error.message });
+  try {
+    console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
+    
+    // Query server rules using steam-server-query library
+    const result = await queryGameServerRules(serverAddress);
+    
+    console.log(`[A2S Query] Received ${result.ruleCount} rules from server`);
+    
+    // Extract workshop IDs from server rules
+    // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
+    const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
+    
+    if (!modIdsRule || !modIdsRule.value) {
+      console.log('[A2S Query] Server has no mods or modIds rule not found');
+      return { success: true, mods: [] };
     }
-  });
+    
+    const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
+    console.log(`[A2S Query] Found ${workshopIds.length} mods via A2S:`, workshopIds);
+    
+    const mods = workshopIds.map(id => ({
+      name: `Mod_${id}`,
+      steamWorkshopId: parseInt(id.trim())
+    }));
+    
+    return { success: true, mods };
+  } catch (error) {
+    console.error('[A2S Query] Failed to query server:', error.message);
+    // Don't fail completely - just return empty mods
+    return { success: false, mods: [], error: error.message };
+  }
 }
 
 // Launch DayZ with mods - Returns a Promise
