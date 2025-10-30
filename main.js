@@ -368,54 +368,55 @@ function matchModByName(serverModName, installedMods) {
   return null;
 }
 
-// Query server for mod list using A2S protocol with retry
+// Query server for mod list using A2S protocol with timeout wrapper
 async function queryServerMods(serverAddress) {
-  const maxRetries = 3;
-  const retryDelay = 1000; // 1 second
+  const TIMEOUT_MS = 3000; // 3 second timeout per attempt
+  const RETRY_ATTEMPTS = 2; // Library handles retries internally
   
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      console.log(`[A2S Query] Querying server ${serverAddress} for mod list... (attempt ${attempt}/${maxRetries})`);
-      
-      // Query server rules using steam-server-query library with timeout
-      const result = await queryGameServerRules(serverAddress, {
-        timeout: 3000 // 3 second timeout
+  try {
+    console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
+    
+    // Wrap the query in a Promise.race with proper cleanup
+    let timeoutId;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('A2S query timeout')), TIMEOUT_MS);
+    });
+    
+    const queryPromise = queryGameServerRules(serverAddress, RETRY_ATTEMPTS, TIMEOUT_MS)
+      .finally(() => {
+        clearTimeout(timeoutId); // Clear timeout when query settles (success or error)
       });
-      
-      console.log(`[A2S Query] Received ${result.ruleCount} rules from server`);
-      
-      // Extract workshop IDs from server rules
-      // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
-      const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
-      
-      if (!modIdsRule || !modIdsRule.value) {
-        console.log('[A2S Query] Server has no mods or modIds rule not found');
-        return { success: true, mods: [] };
-      }
-      
-      const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
-      console.log(`[A2S Query] Found ${workshopIds.length} mods via A2S:`, workshopIds.slice(0, 10));
-      
-      const mods = workshopIds.map(id => ({
-        name: `Mod_${id}`,
-        steamWorkshopId: parseInt(id.trim())
-      }));
-      
-      return { success: true, mods };
-    } catch (error) {
-      console.error(`[A2S Query] Attempt ${attempt} failed:`, error.message);
-      
-      // If this wasn't the last attempt, wait before retrying
-      if (attempt < maxRetries) {
-        console.log(`[A2S Query] Retrying in ${retryDelay}ms...`);
-        await new Promise(resolve => setTimeout(resolve, retryDelay));
-      }
+    
+    // Race between query and timeout
+    // Silence the queryPromise if timeout wins (prevent unhandled rejection)
+    const result = await Promise.race([queryPromise, timeoutPromise]).finally(() => {
+      queryPromise.catch(() => {}); // Absorb any late rejection from queryPromise
+    });
+    
+    console.log(`[A2S Query] ✓ Received ${result.ruleCount} rules from server`);
+    
+    // Extract workshop IDs from server rules
+    // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
+    const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
+    
+    if (!modIdsRule || !modIdsRule.value) {
+      console.log('[A2S Query] Server has no mods or modIds rule not found');
+      return { success: true, mods: [] };
     }
+    
+    const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
+    console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs:`, workshopIds.slice(0, 10));
+    
+    const mods = workshopIds.map(id => ({
+      name: `Mod_${id}`,
+      steamWorkshopId: parseInt(id.trim())
+    }));
+    
+    return { success: true, mods };
+  } catch (error) {
+    console.error(`[A2S Query] ✗ Failed:`, error.message);
+    return { success: false, mods: [], error: error.message };
   }
-  
-  // All retries failed
-  console.error('[A2S Query] All retry attempts exhausted');
-  return { success: false, mods: [], error: 'Failed to query server after multiple attempts' };
 }
 
 // Launch DayZ with mods - Returns a Promise
@@ -626,42 +627,52 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     let modsToCheck = requiredMods || [];
     
     // If no workshop IDs provided, query server directly using A2S
-    if (!hasWorkshopIds) {
+    if (!hasWorkshopIds && requiredMods && requiredMods.length > 0) {
       console.log('[Launch] No workshop IDs in mod data, querying server directly...');
       const a2sResult = await queryServerMods(serverAddress);
       
       if (a2sResult.success && a2sResult.mods.length > 0) {
-        console.log(`[Launch] A2S query found ${a2sResult.mods.length} mods`);
+        console.log(`[Launch] ✓ A2S query found ${a2sResult.mods.length} mods with workshop IDs`);
         modsToCheck = a2sResult.mods;
-      } else if (!a2sResult.success) {
-        console.warn('[Launch] A2S query failed, attempting vanilla launch:', a2sResult.error);
-        // Continue with vanilla launch (no mods)
       } else {
-        console.log('[Launch] A2S query successful but no mods found (vanilla server)');
+        console.warn(`[Launch] ✗ A2S query failed: ${a2sResult.error || 'unknown error'}`);
+        console.log(`[Launch] → Fallback: Will use name matching for ${requiredMods.length} mods`);
+        // Keep original requiredMods - launchDayZ will use name matching
+        modsToCheck = requiredMods;
       }
+    } else if (!requiredMods || requiredMods.length === 0) {
+      console.log('[Launch] No mods required (vanilla server)');
     }
 
-    // Scan installed mods
+    // Scan installed mods for presence check
     const installedMods = scanInstalledMods(steamPath);
-    const installedIds = installedMods.map(m => m.workshopId);
-    console.log('[Launch] Found installed mods:', installedIds.length);
+    console.log(`[Launch] Found ${installedMods.length} installed mods`);
     
-    // Find missing mods
-    const missing = modsToCheck.filter(mod => {
-      const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
-      return workshopId && !installedIds.includes(workshopId);
-    });
+    // Check if we now have workshop IDs (either from original data or A2S query)
+    const hasWorkshopIdsNow = modsToCheck && modsToCheck.length > 0 && 
+      modsToCheck.some(mod => mod.steamWorkshopId || mod.workshopId);
+    
+    // Check for missing mods (only if we have workshop IDs)
+    if (hasWorkshopIdsNow) {
+      const installedIds = installedMods.map(m => m.workshopId);
+      const missing = modsToCheck.filter(mod => {
+        const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
+        return workshopId && !installedIds.includes(workshopId);
+      });
 
-    if (missing.length > 0) {
-      console.log('[Launch] Missing mods:', missing.length);
-      // Return missing mods info
-      return {
-        canLaunch: false,
-        missingMods: missing
-      };
+      if (missing.length > 0) {
+        console.log(`[Launch] ✗ Missing ${missing.length} mods`);
+        return {
+          canLaunch: false,
+          missingMods: missing
+        };
+      }
+      console.log('[Launch] ✓ All mods with IDs are installed');
+    } else {
+      console.log('[Launch] ⚠ Skipping missing mods check (using name matching fallback)');
     }
 
-    console.log('[Launch] All mods present, launching game...');
+    console.log('[Launch] Launching game...');
 
     // All mods installed, launch (await the promise)
     const launchResult = await launchDayZ(serverAddress, modsToCheck);
