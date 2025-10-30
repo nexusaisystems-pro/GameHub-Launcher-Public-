@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Open mod in Steam Workshop
   openModInWorkshop: (data) => ipcRenderer.invoke('open-mod-in-workshop', data),
   
+  // Open multiple mods in Steam Workshop
+  openModsInSteam: (workshopIds) => ipcRenderer.invoke('open-mods-in-steam', workshopIds),
+  
   // Delete mod files
   deleteModFiles: (data) => ipcRenderer.invoke('delete-mod-files', data),
   

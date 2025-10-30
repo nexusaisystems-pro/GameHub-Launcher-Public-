@@ -756,6 +756,73 @@ ipcMain.handle('open-mod-in-workshop', async (event, { workshopId }) => {
   return { success: true };
 });
 
+ipcMain.handle('open-mods-in-steam', async (event, workshopIds) => {
+  console.log(`[Steam] Opening ${workshopIds.length} mods in Steam Workshop...`);
+  
+  // Validate workshop IDs
+  if (!workshopIds || workshopIds.length === 0) {
+    return { success: false, error: 'No workshop IDs provided' };
+  }
+  
+  // Check if Steam is installed
+  const steamPath = store.get('steamPath');
+  if (!steamPath || !fs.existsSync(steamPath)) {
+    console.error('[Steam] Steam installation not found');
+    return { 
+      success: false, 
+      error: 'Steam not found. Please install Steam or configure the Steam path in settings.',
+      opened: 0,
+      total: workshopIds.length,
+      failed: workshopIds.map(id => ({ workshopId: id, error: 'Steam not installed' }))
+    };
+  }
+  
+  // Check if steam.exe exists
+  const steamExe = path.join(steamPath, 'steam.exe');
+  if (!fs.existsSync(steamExe)) {
+    console.error('[Steam] steam.exe not found at:', steamExe);
+    return { 
+      success: false, 
+      error: 'Steam executable not found. Please verify Steam installation.',
+      opened: 0,
+      total: workshopIds.length,
+      failed: workshopIds.map(id => ({ workshopId: id, error: 'steam.exe not found' }))
+    };
+  }
+  
+  console.log(`[Steam] Steam installation verified at: ${steamPath}`);
+  
+  const successfulOpens = [];
+  const failedOpens = [];
+  
+  // Open each mod sequentially with await
+  for (let i = 0; i < workshopIds.length; i++) {
+    const workshopId = workshopIds[i];
+    const url = `steam://url/CommunityFilePage/${workshopId}`;
+    
+    try {
+      await shell.openExternal(url);
+      console.log(`[Steam] ✓ Opened mod ${i + 1}/${workshopIds.length}: ${workshopId}`);
+      successfulOpens.push(workshopId);
+      
+      // Add delay between opens to prevent overwhelming Steam
+      if (i < workshopIds.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    } catch (error) {
+      console.error(`[Steam] ✗ Failed to open mod ${workshopId}:`, error.message);
+      failedOpens.push({ workshopId, error: error.message });
+    }
+  }
+  
+  return { 
+    success: failedOpens.length === 0,
+    opened: successfulOpens.length,
+    total: workshopIds.length,
+    failed: failedOpens
+  };
+});
+
 ipcMain.handle('delete-mod-files', async (event, { workshopId }) => {
   const steamPath = store.get('steamPath');
   const modPath = path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', workshopId);
