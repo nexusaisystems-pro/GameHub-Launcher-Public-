@@ -419,13 +419,23 @@ async function queryServerMods(serverAddress) {
   }
 }
 
-// Launch DayZ with mods - Returns a Promise
+// Launch DayZ with mods - Returns a Promise with timeout protection
 async function launchDayZ(serverAddress, requiredMods) {
   return new Promise((resolve) => {
+    // Add timeout protection - if spawn event never fires within 10 seconds, treat as error
+    const timeoutId = setTimeout(() => {
+      console.error('[Launch] ✗ Launch timeout - steam.exe spawn event never fired');
+      resolve({ 
+        success: false, 
+        error: 'Launch timeout - Steam process did not start. Please try launching manually or check Steam is running.' 
+      });
+    }, 10000); // 10 second timeout
+    
     try {
       const steamPath = store.get('steamPath');
       
       if (!steamPath) {
+        clearTimeout(timeoutId);
         console.error('[Launch] No Steam path configured');
         resolve({ success: false, error: 'Steam path not configured' });
         return;
@@ -434,11 +444,13 @@ async function launchDayZ(serverAddress, requiredMods) {
       // Find steam.exe
       const steamExe = path.join(steamPath, 'steam.exe');
       if (!fs.existsSync(steamExe)) {
+        clearTimeout(timeoutId);
         console.error('[Launch] steam.exe not found at:', steamExe);
         resolve({ success: false, error: 'steam.exe not found. Please verify Steam installation.' });
         return;
       }
 
+      console.log('[Launch] ========== PREPARING MODS ==========');
       const installedMods = scanInstalledMods(steamPath);
       console.log(`[Launch] Found ${installedMods.length} installed mods`);
       
@@ -517,6 +529,7 @@ async function launchDayZ(serverAddress, requiredMods) {
       
       // Handle spawn errors
       steamProcess.on('error', (error) => {
+        clearTimeout(timeoutId);
         console.error('[Launch] Failed to spawn steam.exe:', error);
         resolve({ 
           success: false, 
@@ -526,11 +539,14 @@ async function launchDayZ(serverAddress, requiredMods) {
       
       // Consider it successful if spawn doesn't immediately error
       steamProcess.on('spawn', () => {
-        console.log('[Launch] Steam process spawned successfully');
+        clearTimeout(timeoutId);
+        console.log('[Launch] ✓ Steam process spawned successfully');
+        console.log('[Launch] ========== GAME SHOULD BE STARTING ==========');
         resolve({ success: true });
       });
       
     } catch (error) {
+      clearTimeout(timeoutId);
       console.error('[Launch] Exception:', error);
       resolve({ success: false, error: error.message });
     }
@@ -626,22 +642,39 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     
     let modsToCheck = requiredMods || [];
     
-    // If no workshop IDs provided, query server directly using A2S
+    // If no workshop IDs provided, try A2S query with AGGRESSIVE timeout (non-blocking)
     if (!hasWorkshopIds && requiredMods && requiredMods.length > 0) {
-      console.log('[Launch] No workshop IDs in mod data, querying server directly...');
-      const a2sResult = await queryServerMods(serverAddress);
+      console.log('[Launch] No workshop IDs in mod data, querying server with 2s timeout...');
       
-      if (a2sResult.success && a2sResult.mods.length > 0) {
-        console.log(`[Launch] ✓ A2S query found ${a2sResult.mods.length} mods with workshop IDs`);
-        modsToCheck = a2sResult.mods;
-      } else {
-        console.warn(`[Launch] ✗ A2S query failed: ${a2sResult.error || 'unknown error'}`);
+      try {
+        // Add extra timeout wrapper to ensure it NEVER blocks longer than 2 seconds
+        const AGGRESSIVE_TIMEOUT = 2000; // 2 seconds max
+        const a2sWithTimeout = Promise.race([
+          queryServerMods(serverAddress),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Aggressive timeout - proceeding without A2S')), AGGRESSIVE_TIMEOUT)
+          )
+        ]);
+        
+        const a2sResult = await a2sWithTimeout;
+        
+        if (a2sResult.success && a2sResult.mods.length > 0) {
+          console.log(`[Launch] ✓ A2S query found ${a2sResult.mods.length} mods with workshop IDs`);
+          modsToCheck = a2sResult.mods;
+        } else {
+          console.warn(`[Launch] ✗ A2S query failed: ${a2sResult.error || 'unknown error'}`);
+          console.log(`[Launch] → Fallback: Will use name matching for ${requiredMods.length} mods`);
+          modsToCheck = requiredMods;
+        }
+      } catch (timeoutError) {
+        console.warn(`[Launch] ⏱ A2S query timed out: ${timeoutError.message}`);
         console.log(`[Launch] → Fallback: Will use name matching for ${requiredMods.length} mods`);
-        // Keep original requiredMods - launchDayZ will use name matching
         modsToCheck = requiredMods;
       }
     } else if (!requiredMods || requiredMods.length === 0) {
       console.log('[Launch] No mods required (vanilla server)');
+    } else {
+      console.log(`[Launch] Using ${modsToCheck.length} mods with workshop IDs`);
     }
 
     // Scan installed mods for presence check
@@ -672,12 +705,17 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       console.log('[Launch] ⚠ Skipping missing mods check (using name matching fallback)');
     }
 
-    console.log('[Launch] Launching game...');
+    console.log('[Launch] ========== STARTING GAME LAUNCH ==========');
+    console.log('[Launch] Server:', serverAddress);
+    console.log('[Launch] Mods to load:', modsToCheck.length);
 
     // All mods installed, launch (await the promise)
+    console.log('[Launch] Calling launchDayZ function...');
     const launchResult = await launchDayZ(serverAddress, modsToCheck);
+    console.log('[Launch] launchDayZ returned:', launchResult);
     
     if (!launchResult.success) {
+      console.error('[Launch] ✗ Launch failed:', launchResult.error);
       return {
         canLaunch: false,
         error: launchResult.error
@@ -685,6 +723,7 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     }
     
     // Save to recent
+    console.log('[Launch] Saving to recent servers...');
     const latestJoined = store.get('latestJoined', []);
     const [ip, port] = serverAddress.split(':');
     latestJoined.unshift({
@@ -693,7 +732,7 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     });
     store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
 
-    console.log('[Launch] Launch successful');
+    console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
     return {
       canLaunch: true,
       missingMods: []
