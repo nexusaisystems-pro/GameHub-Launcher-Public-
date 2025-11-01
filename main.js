@@ -496,8 +496,9 @@ async function launchDayZ(serverAddress, requiredMods) {
       // Build launch arguments for steam.exe -applaunch
       const args = ['-applaunch', '221100'];
       
-      // Add connect parameter
-      args.push(`-connect=${serverAddress}`);
+      // Add connect parameter (DayZ uses +connect, not -connect)
+      args.push(`+connect`);
+      args.push(serverAddress);
       
       // Add mod parameter if there are mods
       if (modPaths.length > 0) {
