@@ -464,11 +464,11 @@ async function launchDayZ(serverAddress, requiredMods) {
           const installed = installedMods.find(m => m.workshopId === workshopId);
           if (installed) {
             console.log(`[Launch] ✓ Found mod by ID: ${reqMod.name || workshopId} → ${installed.name}`);
-            return `${steamPath}/steamapps/workshop/content/221100/${installed.workshopId}`;
+            return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', installed.workshopId);
           }
           // Fallback to workshop ID if not found in scan
           console.log(`[Launch] Using workshop ID directly: ${workshopId}`);
-          return `${steamPath}/steamapps/workshop/content/221100/${workshopId}`;
+          return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', workshopId);
         }
         
         // Workshop ID missing - try name matching
@@ -478,7 +478,7 @@ async function launchDayZ(serverAddress, requiredMods) {
           
           if (matched) {
             console.log(`[Launch] ✓ Matched by name: "${reqMod.name}" → "${matched.name}" (ID: ${matched.workshopId})`);
-            return `${steamPath}/steamapps/workshop/content/221100/${matched.workshopId}`;
+            return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', matched.workshopId);
           } else {
             console.warn(`[Launch] ✗ Could not match mod: "${reqMod.name}"`);
             return null;
