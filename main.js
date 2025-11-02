@@ -419,9 +419,182 @@ async function queryServerMods(serverAddress) {
   }
 }
 
+// Sanitize mod name to create safe @FolderName alias
+function sanitizeModAlias(modName, workshopId) {
+  // Remove special characters, keep only alphanumeric, spaces, and hyphens
+  let sanitized = modName
+    .replace(/[^a-zA-Z0-9\s\-_]/g, '')
+    .replace(/\s+/g, '_')
+    .trim();
+  
+  // Truncate to reasonable length (50 chars) to avoid path length issues
+  if (sanitized.length > 50) {
+    sanitized = sanitized.substring(0, 50);
+  }
+  
+  // Ensure it starts with a letter (DayZ requirement)
+  if (!/^[a-zA-Z]/.test(sanitized)) {
+    sanitized = 'Mod_' + sanitized;
+  }
+  
+  // Append workshop ID for uniqueness
+  return `@${sanitized}_${workshopId}`;
+}
+
+// Create directory junction on Windows (or symlink on Linux)
+async function createModJunction(targetPath, junctionPath) {
+  return new Promise((resolve) => {
+    // Check if junction already exists and is valid
+    if (fs.existsSync(junctionPath)) {
+      try {
+        const stats = fs.lstatSync(junctionPath);
+        if (stats.isSymbolicLink() || stats.isDirectory()) {
+          // Verify it points to the right target
+          const realPath = fs.realpathSync(junctionPath);
+          if (realPath === targetPath) {
+            console.log(`[Junction] ✓ Already exists and valid: ${junctionPath}`);
+            resolve({ success: true });
+            return;
+          }
+          // Junction exists but points to wrong target, remove it
+          console.log(`[Junction] Removing stale junction: ${junctionPath}`);
+          fs.rmSync(junctionPath, { recursive: true, force: true });
+        }
+      } catch (error) {
+        console.warn(`[Junction] Error checking existing junction:`, error.message);
+        // Try to remove it anyway
+        try {
+          fs.rmSync(junctionPath, { recursive: true, force: true });
+        } catch {}
+      }
+    }
+    
+    // Create junction using fs.symlink with 'junction' type for Windows
+    fs.symlink(targetPath, junctionPath, 'junction', (error) => {
+      if (!error) {
+        console.log(`[Junction] ✓ Created: ${junctionPath} → ${targetPath}`);
+        resolve({ success: true });
+        return;
+      }
+      
+      // Fallback to PowerShell if fs.symlink fails (permission issues)
+      console.warn(`[Junction] fs.symlink failed, trying PowerShell: ${error.message}`);
+      
+      const psCommand = `New-Item -ItemType Junction -Path "${junctionPath}" -Target "${targetPath}" -Force`;
+      exec(`powershell -Command "${psCommand}"`, (psError, stdout, stderr) => {
+        if (psError) {
+          console.error(`[Junction] ✗ PowerShell failed:`, psError.message);
+          console.error(`[Junction] stderr:`, stderr);
+          resolve({ 
+            success: false, 
+            error: `Failed to create junction: ${psError.message}` 
+          });
+          return;
+        }
+        
+        console.log(`[Junction] ✓ Created via PowerShell: ${junctionPath}`);
+        resolve({ success: true });
+      });
+    });
+  });
+}
+
+// Prepare mod staging directory with junctions to workshop folders
+async function prepareModStaging(steamPath, dayzPath, requiredMods) {
+  console.log('[Mod Staging] ========== PREPARING MOD STAGING ==========');
+  
+  // Create staging directory in DayZ folder
+  const stagingRoot = path.join(dayzPath, 'GameHubMods');
+  
+  if (!fs.existsSync(stagingRoot)) {
+    fs.mkdirSync(stagingRoot, { recursive: true });
+    console.log(`[Mod Staging] Created staging directory: ${stagingRoot}`);
+  }
+  
+  const stagedMods = [];
+  const failures = [];
+  
+  // Get cached junction mappings
+  const junctionCache = store.get('modJunctionCache', {});
+  const newCache = {};
+  
+  for (const mod of requiredMods) {
+    const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
+    
+    if (!workshopId) {
+      console.warn(`[Mod Staging] ⚠ Skipping mod without workshop ID: ${mod.name || 'unknown'}`);
+      continue;
+    }
+    
+    // Workshop folder path
+    const workshopPath = path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', workshopId);
+    
+    // Check if mod actually exists in workshop
+    if (!fs.existsSync(workshopPath)) {
+      console.warn(`[Mod Staging] ⚠ Workshop folder not found: ${workshopPath}`);
+      failures.push({ 
+        mod: mod.name || workshopId, 
+        error: 'Mod not installed in Steam Workshop' 
+      });
+      continue;
+    }
+    
+    // Create sanitized alias
+    const modName = mod.name || `Mod_${workshopId}`;
+    const alias = sanitizeModAlias(modName, workshopId);
+    const junctionPath = path.join(stagingRoot, alias);
+    
+    // Check cache to avoid unnecessary junction operations
+    const cachedPath = junctionCache[workshopId];
+    if (cachedPath === junctionPath && fs.existsSync(junctionPath)) {
+      console.log(`[Mod Staging] ✓ Using cached junction: ${alias}`);
+      stagedMods.push(alias);
+      newCache[workshopId] = junctionPath;
+      continue;
+    }
+    
+    // Create junction
+    const result = await createModJunction(workshopPath, junctionPath);
+    
+    if (result.success) {
+      stagedMods.push(alias);
+      newCache[workshopId] = junctionPath;
+      console.log(`[Mod Staging] ✓ Staged: ${alias}`);
+    } else {
+      failures.push({ 
+        mod: modName, 
+        error: result.error || 'Unknown error' 
+      });
+      console.error(`[Mod Staging] ✗ Failed to stage: ${alias} - ${result.error}`);
+    }
+  }
+  
+  // Update junction cache
+  store.set('modJunctionCache', newCache);
+  
+  console.log(`[Mod Staging] ========== STAGING COMPLETE ==========`);
+  console.log(`[Mod Staging] Successfully staged: ${stagedMods.length}/${requiredMods.length} mods`);
+  
+  if (failures.length > 0) {
+    console.warn(`[Mod Staging] Failed to stage ${failures.length} mods:`, failures);
+  }
+  
+  // Success if either:
+  // 1. We have staged mods (normal case)
+  // 2. No mods were required (vanilla server)
+  const success = stagedMods.length > 0 || requiredMods.length === 0;
+  
+  return { 
+    success, 
+    stagedMods, 
+    failures,
+    stagingRoot
+  };
+}
+
 // Launch DayZ with mods - Returns a Promise with timeout protection
 async function launchDayZ(serverAddress, requiredMods) {
-  return new Promise((resolve) => {
+  return new Promise(async (resolve) => {
     // Add timeout protection - if spawn event never fires within 10 seconds, treat as error
     const timeoutId = setTimeout(() => {
       console.error('[Launch] ✗ Launch timeout - steam.exe spawn event never fired');
@@ -433,11 +606,19 @@ async function launchDayZ(serverAddress, requiredMods) {
     
     try {
       const steamPath = store.get('steamPath');
+      const dayzPath = store.get('dayzPath');
       
       if (!steamPath) {
         clearTimeout(timeoutId);
         console.error('[Launch] No Steam path configured');
         resolve({ success: false, error: 'Steam path not configured' });
+        return;
+      }
+      
+      if (!dayzPath) {
+        clearTimeout(timeoutId);
+        console.error('[Launch] No DayZ path configured');
+        resolve({ success: false, error: 'DayZ path not configured' });
         return;
       }
 
@@ -454,42 +635,73 @@ async function launchDayZ(serverAddress, requiredMods) {
       const installedMods = scanInstalledMods(steamPath);
       console.log(`[Launch] Found ${installedMods.length} installed mods`);
       
-      // Build mod paths from installed mods with name matching fallback
-      const modPaths = requiredMods.map(reqMod => {
-        // Normalize workshop ID (handle both steamWorkshopId and workshopId fields)
+      // Enrich mod data with workshop IDs from name matching
+      const enrichedMods = requiredMods.map(reqMod => {
         const workshopId = (reqMod.steamWorkshopId || reqMod.workshopId || '').toString();
         
-        // Try to find by workshop ID first
+        // If already has workshop ID, return as-is
         if (workshopId) {
-          const installed = installedMods.find(m => m.workshopId === workshopId);
-          if (installed) {
-            console.log(`[Launch] ✓ Found mod by ID: ${reqMod.name || workshopId} → ${installed.name}`);
-            return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', installed.workshopId);
-          }
-          // Fallback to workshop ID if not found in scan
-          console.log(`[Launch] Using workshop ID directly: ${workshopId}`);
-          return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', workshopId);
+          return reqMod;
         }
         
-        // Workshop ID missing - try name matching
+        // Try name matching to find workshop ID
         if (reqMod.name) {
           console.log(`[Launch] Mod missing workshop ID, trying name match: "${reqMod.name}"`);
           const matched = matchModByName(reqMod.name, installedMods);
           
           if (matched) {
             console.log(`[Launch] ✓ Matched by name: "${reqMod.name}" → "${matched.name}" (ID: ${matched.workshopId})`);
-            return path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', matched.workshopId);
+            return {
+              ...reqMod,
+              workshopId: matched.workshopId,
+              steamWorkshopId: matched.workshopId
+            };
           } else {
             console.warn(`[Launch] ✗ Could not match mod: "${reqMod.name}"`);
-            return null;
+            return reqMod;
           }
         }
         
         console.warn('[Launch] ✗ Mod has no workshop ID or name:', reqMod);
-        return null;
-      }).filter(Boolean); // Remove any null entries
+        return reqMod;
+      });
       
-      console.log(`[Launch] Successfully resolved ${modPaths.length}/${requiredMods.length} mods`);
+      console.log(`[Launch] Enriched mods with workshop IDs`);
+      
+      // Prepare mod staging (create junctions)
+      const stagingResult = await prepareModStaging(steamPath, dayzPath, enrichedMods);
+      
+      if (!stagingResult.success) {
+        clearTimeout(timeoutId);
+        console.error('[Launch] ✗ Mod staging failed - no mods could be staged');
+        
+        // Build detailed error message with specific failures
+        const failureDetails = stagingResult.failures
+          .map(f => `  • ${f.mod}: ${f.error}`)
+          .join('\n');
+        
+        const errorMessage = stagingResult.failures.length > 0
+          ? `Failed to stage ${stagingResult.failures.length} mods:\n${failureDetails}\n\nPlease ensure:\n1. Mods are installed via Steam Workshop\n2. You have write permissions to DayZ directory\n3. Antivirus isn't blocking junction creation`
+          : 'Failed to stage mods. No mods could be prepared for launch.';
+        
+        resolve({ 
+          success: false, 
+          error: errorMessage,
+          failures: stagingResult.failures
+        });
+        return;
+      }
+      
+      if (stagingResult.failures.length > 0) {
+        console.warn(`[Launch] ⚠ ${stagingResult.failures.length} mods failed to stage but continuing with ${stagingResult.stagedMods.length} successful`);
+        
+        // Log which specific mods failed
+        stagingResult.failures.forEach(f => {
+          console.warn(`[Launch] ⚠ Failed mod: ${f.mod} - ${f.error}`);
+        });
+      }
+      
+      console.log(`[Launch] Successfully staged ${stagingResult.stagedMods.length}/${enrichedMods.length} mods`);
       
       const additionalParams = store.get('additionalParameters', '');
       
@@ -500,10 +712,15 @@ async function launchDayZ(serverAddress, requiredMods) {
       args.push(`+connect`);
       args.push(serverAddress);
       
-      // Add mod parameter if there are mods
-      if (modPaths.length > 0) {
-        const modString = modPaths.join(';');
-        args.push(`-mod=${modString}`);
+      // Add mod parameter using staged mod aliases (DayZ format: @ModName)
+      if (stagingResult.stagedMods.length > 0) {
+        // Build mod string with GameHubMods\ prefix for each mod
+        const modString = stagingResult.stagedMods
+          .map(alias => `GameHubMods\\${alias}`)
+          .join(';');
+        
+        // Quote the entire -mod parameter to handle spaces
+        args.push(`"-mod=${modString}"`);
       }
       
       // Add additional parameters if configured (split into separate arguments)
@@ -516,7 +733,7 @@ async function launchDayZ(serverAddress, requiredMods) {
       console.log('[Launch] Launching DayZ via steam.exe...');
       console.log('[Launch] Steam exe:', steamExe);
       console.log('[Launch] Arguments:', args.join(' '));
-      console.log('[Launch] Mod count:', modPaths.length);
+      console.log('[Launch] Mod count:', stagingResult.stagedMods.length);
       console.log('[Launch] Server:', serverAddress);
       
       // Launch using spawn for proper process handling
