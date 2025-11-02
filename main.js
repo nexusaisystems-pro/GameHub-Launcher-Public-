@@ -7,7 +7,7 @@ const http = require('http');
 const https = require('https');
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
-const { queryGameServerRules } = require('steam-server-query');
+const { queryGameServerRules, queryGameServerInfo } = require('steam-server-query');
 
 // Configure logging for auto-updater
 log.transports.file.level = 'info';
@@ -1497,6 +1497,72 @@ ipcMain.handle('link-steam-account', async () => {
     });
   } catch (error) {
     console.error('[Steam Link] Error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Ping a single server and return latency in milliseconds
+ipcMain.handle('ping-server', async (event, { serverAddress }) => {
+  try {
+    const startTime = Date.now();
+    const [ip, port] = serverAddress.split(':');
+    
+    // Query server info with a short timeout
+    await queryGameServerInfo({ 
+      ip, 
+      port: parseInt(port),
+      timeout: 3000 // 3 second timeout
+    });
+    
+    const ping = Date.now() - startTime;
+    console.log(`[Ping] ${serverAddress} → ${ping}ms`);
+    
+    return { success: true, ping };
+  } catch (error) {
+    console.warn(`[Ping] Failed to ping ${serverAddress}:`, error.message);
+    return { success: false, ping: null, error: error.message };
+  }
+});
+
+// Batch ping multiple servers with concurrency limit
+ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
+  try {
+    const results = {};
+    const CONCURRENT_PINGS = 5; // Limit concurrent pings to avoid overwhelming network
+    
+    console.log(`[Ping] Pinging ${serverAddresses.length} servers (max ${CONCURRENT_PINGS} concurrent)...`);
+    
+    // Process servers in batches
+    for (let i = 0; i < serverAddresses.length; i += CONCURRENT_PINGS) {
+      const batch = serverAddresses.slice(i, i + CONCURRENT_PINGS);
+      
+      const batchPromises = batch.map(async (address) => {
+        try {
+          const startTime = Date.now();
+          const [ip, port] = address.split(':');
+          
+          await queryGameServerInfo({ 
+            ip, 
+            port: parseInt(port),
+            timeout: 3000
+          });
+          
+          const ping = Date.now() - startTime;
+          results[address] = { success: true, ping };
+        } catch (error) {
+          results[address] = { success: false, ping: null, error: error.message };
+        }
+      });
+      
+      await Promise.all(batchPromises);
+    }
+    
+    const successful = Object.values(results).filter(r => r.success).length;
+    console.log(`[Ping] Batch complete: ${successful}/${serverAddresses.length} successful`);
+    
+    return { success: true, results };
+  } catch (error) {
+    console.error('[Ping] Batch ping error:', error);
     return { success: false, error: error.message };
   }
 });
