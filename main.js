@@ -961,8 +961,79 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
         };
       }
       console.log('[Launch] ✓ All mods with IDs are installed');
-    } else {
-      console.log('[Launch] ⚠ Skipping missing mods check (using name matching fallback)');
+    } else if (modsToCheck.length > 0) {
+      // CRITICAL FIX: When no workshop IDs available, use similarity-based matching
+      console.log('[Launch] ⚠ No workshop IDs available, using similarity-based name matching...');
+      
+      const SIMILARITY_THRESHOLD = 0.8; // Minimum score to consider a match (0.8 = word-level exact match or better)
+      
+      // Helper function to calculate similarity score (adapted from server/mod-matcher.ts)
+      const calculateSimilarity = (modName, searchTerm) => {
+        const normalizedMod = modName.toLowerCase();
+        const normalizedSearch = searchTerm.toLowerCase();
+        
+        // Exact match
+        if (normalizedMod === normalizedSearch) return 1.0;
+        
+        // Starts with search term
+        if (normalizedMod.startsWith(normalizedSearch)) return 0.9;
+        
+        // Word-level exact match (e.g., "building" === "building" in "Base Building")
+        const modWords = normalizedMod.split(/[\s\-_]+/);
+        if (modWords.some(word => word === normalizedSearch)) return 0.8;
+        
+        // Contains search term (but only if search term is substantial - at least 4 chars)
+        if (normalizedSearch.length >= 4 && normalizedMod.includes(normalizedSearch)) return 0.7;
+        
+        // Word starts with search term
+        if (modWords.some(word => word.startsWith(normalizedSearch))) return 0.6;
+        
+        return 0.0;
+      };
+      
+      const missing = modsToCheck.filter(mod => {
+        const requiredName = mod.name;
+        
+        // Find best match among installed mods
+        let bestScore = 0;
+        let bestMatch = null;
+        
+        for (const installedMod of installedMods) {
+          const score = calculateSimilarity(installedMod.name, requiredName);
+          if (score > bestScore) {
+            bestScore = score;
+            bestMatch = installedMod.name;
+          }
+        }
+        
+        const isMatched = bestScore >= SIMILARITY_THRESHOLD;
+        
+        if (!isMatched) {
+          console.log(`[Launch] Cannot match mod: "${requiredName}" (best match: "${bestMatch || 'none'}", score: ${bestScore.toFixed(2)})`);
+        } else {
+          console.log(`[Launch] ✓ Matched "${requiredName}" → "${bestMatch}" (score: ${bestScore.toFixed(2)})`);
+        }
+        
+        return !isMatched;
+      });
+      
+      if (missing.length > 0) {
+        console.log(`[Launch] ✗ Cannot verify ${missing.length} mods (no workshop IDs, similarity matching failed)`);
+        console.log('[Launch] → These mods may not be installed. Please verify manually.');
+        
+        // Return error with helpful message
+        return {
+          canLaunch: false,
+          missingMods: missing.map(m => ({
+            ...m,
+            name: m.name + ' (Cannot verify - no workshop ID)',
+            steamWorkshopId: null
+          })),
+          error: `Cannot verify ${missing.length} mods. Please ensure all required mods are installed before launching.`
+        };
+      }
+      
+      console.log('[Launch] ✓ All mods matched by name (similarity-based matching)');
     }
 
     console.log('[Launch] ========== STARTING GAME LAUNCH ==========');
