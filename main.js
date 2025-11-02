@@ -597,10 +597,10 @@ async function launchDayZ(serverAddress, requiredMods) {
   return new Promise(async (resolve) => {
     // Add timeout protection - if spawn event never fires within 10 seconds, treat as error
     const timeoutId = setTimeout(() => {
-      console.error('[Launch] ✗ Launch timeout - steam.exe spawn event never fired');
+      console.error('[Launch] ✗ Launch timeout - DayZ_BE.exe spawn event never fired');
       resolve({ 
         success: false, 
-        error: 'Launch timeout - Steam process did not start. Please try launching manually or check Steam is running.' 
+        error: 'Launch timeout - DayZ process did not start. Please try launching manually or check DayZ is installed correctly.' 
       });
     }, 10000); // 10 second timeout
     
@@ -622,12 +622,21 @@ async function launchDayZ(serverAddress, requiredMods) {
         return;
       }
 
-      // Find steam.exe
-      const steamExe = path.join(steamPath, 'steam.exe');
-      if (!fs.existsSync(steamExe)) {
+      // Find DayZ_BE.exe (BattlEye launcher)
+      const dayzBEExe = path.join(dayzPath, 'DayZ_BE.exe');
+      if (!fs.existsSync(dayzBEExe)) {
         clearTimeout(timeoutId);
-        console.error('[Launch] steam.exe not found at:', steamExe);
-        resolve({ success: false, error: 'steam.exe not found. Please verify Steam installation.' });
+        console.error('[Launch] DayZ_BE.exe not found at:', dayzBEExe);
+        resolve({ success: false, error: 'DayZ_BE.exe not found. Please verify DayZ is installed.' });
+        return;
+      }
+      
+      // Verify DayZ_x64.exe also exists
+      const dayzExe = path.join(dayzPath, 'DayZ_x64.exe');
+      if (!fs.existsSync(dayzExe)) {
+        clearTimeout(timeoutId);
+        console.error('[Launch] DayZ_x64.exe not found at:', dayzExe);
+        resolve({ success: false, error: 'DayZ_x64.exe not found. Please verify DayZ is installed.' });
         return;
       }
 
@@ -705,22 +714,30 @@ async function launchDayZ(serverAddress, requiredMods) {
       
       const additionalParams = store.get('additionalParameters', '');
       
-      // Build launch arguments for steam.exe -applaunch
-      const args = ['-applaunch', '221100'];
+      // Build launch arguments for DayZ_BE.exe (DZSA Launcher format)
+      // Format: DayZ_BE.exe 0 1 1 -exe DayZ_x64.exe [parameters]
+      const args = [
+        '0',  // Unknown parameter (DZSA uses this)
+        '1',  // Unknown parameter (DZSA uses this)
+        '1',  // Unknown parameter (DZSA uses this)
+        '-exe',
+        'DayZ_x64.exe'
+      ];
       
-      // Add connect parameter (DayZ uses +connect, not -connect)
+      // Add connect parameter
       args.push(`+connect`);
       args.push(serverAddress);
       
-      // Add mod parameter using staged mod aliases (DayZ format: @ModName)
+      // Add mod parameter using ABSOLUTE paths (DZSA format)
       if (stagingResult.stagedMods.length > 0) {
-        // Build mod string with GameHubMods\ prefix for each mod
+        // Build mod string with ABSOLUTE paths to GameHubMods folder
+        // IMPORTANT: Convert backslashes to forward slashes for DayZ/BattlEye
         const modString = stagingResult.stagedMods
-          .map(alias => `GameHubMods\\${alias}`)
+          .map(alias => path.join(dayzPath, 'GameHubMods', alias).replace(/\\/g, '/'))
           .join(';');
         
-        // Quote the entire -mod parameter to handle spaces
-        args.push(`"-mod=${modString}"`);
+        // Push as single argument without quotes (spawn handles escaping)
+        args.push(`-mod=${modString}`);
       }
       
       // Add additional parameters if configured (split into separate arguments)
@@ -730,35 +747,36 @@ async function launchDayZ(serverAddress, requiredMods) {
         args.push(...additionalArgs.map(arg => arg.replace(/^"(.*)"$/, '$1')));
       }
       
-      console.log('[Launch] Launching DayZ via steam.exe...');
-      console.log('[Launch] Steam exe:', steamExe);
+      console.log('[Launch] Launching DayZ via DayZ_BE.exe (direct launch)...');
+      console.log('[Launch] DayZ BE exe:', dayzBEExe);
       console.log('[Launch] Arguments:', args.join(' '));
       console.log('[Launch] Mod count:', stagingResult.stagedMods.length);
       console.log('[Launch] Server:', serverAddress);
       
       // Launch using spawn for proper process handling
-      const steamProcess = spawn(steamExe, args, {
+      const dayzProcess = spawn(dayzBEExe, args, {
         detached: true,
-        stdio: 'ignore'
+        stdio: 'ignore',
+        cwd: dayzPath  // Set working directory to DayZ folder
       });
       
       // Unref so parent process can exit independently
-      steamProcess.unref();
+      dayzProcess.unref();
       
       // Handle spawn errors
-      steamProcess.on('error', (error) => {
+      dayzProcess.on('error', (error) => {
         clearTimeout(timeoutId);
-        console.error('[Launch] Failed to spawn steam.exe:', error);
+        console.error('[Launch] Failed to spawn DayZ_BE.exe:', error);
         resolve({ 
           success: false, 
-          error: `Failed to launch Steam: ${error.message}` 
+          error: `Failed to launch DayZ: ${error.message}` 
         });
       });
       
       // Consider it successful if spawn doesn't immediately error
-      steamProcess.on('spawn', () => {
+      dayzProcess.on('spawn', () => {
         clearTimeout(timeoutId);
-        console.log('[Launch] ✓ Steam process spawned successfully');
+        console.log('[Launch] ✓ DayZ process spawned successfully');
         console.log('[Launch] ========== GAME SHOULD BE STARTING ==========');
         resolve({ success: true });
       });
