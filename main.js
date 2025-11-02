@@ -850,7 +850,11 @@ ipcMain.handle('get-installed-mods', async () => {
 
 ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) => {
   try {
-    console.log('[Launch] Received launch request:', { serverAddress, modCount: requiredMods?.length || 0 });
+    console.log('[Launch] Received launch request:', { 
+      serverAddress, 
+      modCount: requiredMods?.length || 0,
+      modsSample: requiredMods?.slice(0, 3)
+    });
     
     // Validate Steam path
     const steamPath = store.get('steamPath');
@@ -923,14 +927,34 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     
     // Check for missing mods (only if we have workshop IDs)
     if (hasWorkshopIdsNow) {
-      const installedIds = installedMods.map(m => m.workshopId);
+      // Normalize installed IDs to strings for comparison
+      const installedIds = installedMods.map(m => String(m.workshopId));
+      console.log('[Launch] Checking mods against installed:', {
+        requiredCount: modsToCheck.length,
+        installedCount: installedIds.length,
+        requiredSample: modsToCheck.slice(0, 3).map(m => ({
+          name: m.name,
+          workshopId: m.workshopId || m.steamWorkshopId,
+          type: typeof (m.workshopId || m.steamWorkshopId)
+        })),
+        installedSample: installedIds.slice(0, 3)
+      });
+      
       const missing = modsToCheck.filter(mod => {
-        const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
-        return workshopId && !installedIds.includes(workshopId);
+        // Normalize to string for consistent comparison
+        const workshopId = String(mod.steamWorkshopId || mod.workshopId || '');
+        const isInstalled = workshopId && installedIds.includes(workshopId);
+        if (!isInstalled && workshopId) {
+          console.log(`[Launch] Missing mod: ${mod.name} (ID: ${workshopId}, type: ${typeof (mod.workshopId || mod.steamWorkshopId)})`);
+        }
+        return workshopId && !isInstalled;
       });
 
       if (missing.length > 0) {
-        console.log(`[Launch] ✗ Missing ${missing.length} mods`);
+        console.log(`[Launch] ✗ Missing ${missing.length} mods:`, missing.map(m => ({
+          name: m.name,
+          workshopId: m.workshopId || m.steamWorkshopId
+        })));
         return {
           canLaunch: false,
           missingMods: missing
