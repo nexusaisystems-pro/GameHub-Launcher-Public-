@@ -134,59 +134,79 @@ function detectDayZPath(steamPath) {
   return null;
 }
 
-// Scan installed mods from Steam Workshop
+// Scan installed mods from Steam Workshop (DZSA Launcher approach: check ALL libraries)
 function scanInstalledMods(steamPath) {
-  if (!steamPath) return [];
-
-  const workshopPath = path.join(steamPath, 'steamapps', 'workshop', 'content', '221100');
-  
-  if (!fs.existsSync(workshopPath)) {
+  if (!steamPath) {
+    console.log('[Mods] No Steam path provided');
     return [];
   }
 
-  try {
-    const mods = [];
-    const modFolders = fs.readdirSync(workshopPath);
+  // Get all Steam library locations
+  const libraries = parseLibraryFolders(steamPath);
+  console.log(`[Mods] Scanning ${libraries.length} Steam libraries for workshop mods...`);
 
-    for (const workshopId of modFolders) {
-      const modPath = path.join(workshopPath, workshopId);
-      const stat = fs.statSync(modPath);
+  const allMods = [];
+  let totalScanned = 0;
 
-      if (stat.isDirectory()) {
-        // Try to read mod.cpp or meta.cpp for mod name
-        let modName = `Mod_${workshopId}`;
-        
-        const metaFiles = ['mod.cpp', 'meta.cpp', 'addons/mod.cpp'];
-        for (const metaFile of metaFiles) {
-          const metaPath = path.join(modPath, metaFile);
-          if (fs.existsSync(metaPath)) {
-            try {
-              const content = fs.readFileSync(metaPath, 'utf8');
-              const nameMatch = content.match(/name\s*=\s*"([^"]+)"/);
-              if (nameMatch) {
-                modName = nameMatch[1];
-                break;
-              }
-            } catch (e) {
-              // Continue with default name
-            }
-          }
-        }
-
-        mods.push({
-          workshopId,
-          name: modName,
-          path: modPath,
-          size: getFolderSize(modPath)
-        });
-      }
+  // Check workshop folder in each library
+  for (const library of libraries) {
+    const workshopPath = path.join(library, 'steamapps', 'workshop', 'content', '221100');
+    
+    if (!fs.existsSync(workshopPath)) {
+      console.log(`[Mods] Workshop path not found: ${workshopPath}`);
+      continue;
     }
 
-    return mods;
-  } catch (error) {
-    console.error('[Mods] Error scanning:', error);
-    return [];
+    try {
+      const modFolders = fs.readdirSync(workshopPath);
+      console.log(`[Mods] Found ${modFolders.length} mods in library: ${library}`);
+      totalScanned += modFolders.length;
+
+      for (const workshopId of modFolders) {
+        const modPath = path.join(workshopPath, workshopId);
+        
+        try {
+          const stat = fs.statSync(modPath);
+
+          if (stat.isDirectory()) {
+            // Try to read mod.cpp or meta.cpp for mod name
+            let modName = `Mod_${workshopId}`;
+            
+            const metaFiles = ['mod.cpp', 'meta.cpp', 'addons/mod.cpp'];
+            for (const metaFile of metaFiles) {
+              const metaPath = path.join(modPath, metaFile);
+              if (fs.existsSync(metaPath)) {
+                try {
+                  const content = fs.readFileSync(metaPath, 'utf8');
+                  const nameMatch = content.match(/name\s*=\s*"([^"]+)"/);
+                  if (nameMatch) {
+                    modName = nameMatch[1];
+                    break;
+                  }
+                } catch (e) {
+                  // Continue with default name
+                }
+              }
+            }
+
+            allMods.push({
+              workshopId,
+              name: modName,
+              path: modPath,
+              size: getFolderSize(modPath)
+            });
+          }
+        } catch (statError) {
+          console.warn(`[Mods] Error reading mod folder ${workshopId}:`, statError.message);
+        }
+      }
+    } catch (error) {
+      console.error(`[Mods] Error scanning library ${library}:`, error);
+    }
   }
+
+  console.log(`[Mods] ✓ Scan complete: Found ${allMods.length} installed mods across ${libraries.length} libraries`);
+  return allMods;
 }
 
 // Get folder size
