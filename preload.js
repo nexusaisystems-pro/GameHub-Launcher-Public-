@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Subscribe to Steam Workshop mods
   subscribeToMods: (data) => ipcRenderer.invoke('subscribe-to-mods', data),
   
+  // Get download progress for mods
+  getModsDownloadProgress: (data) => ipcRenderer.invoke('get-mods-download-progress', data),
+  
   // Unsubscribe from mod
   unsubscribeFromMod: (data) => ipcRenderer.invoke('unsubscribe-from-mod', data),
   
@@ -50,6 +53,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSteamId: () => ipcRenderer.invoke('get-steam-id'),
   validateSession: () => ipcRenderer.invoke('validate-session'),
   linkSteamAccount: () => ipcRenderer.invoke('link-steam-account'),
+  
+  // Ping servers
+  pingServer: (data) => ipcRenderer.invoke('ping-server', data),
+  pingServers: (data) => ipcRenderer.invoke('ping-servers', data),
   
   // Listen for desktop ready event
   onDesktopReady: (callback) => {

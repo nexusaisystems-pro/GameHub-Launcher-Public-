@@ -1083,14 +1083,125 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
   }
 
   try {
+    const results = [];
     for (const modId of modIds) {
-      steamworks.ugc.SubscribeItem(modId);
-      console.log('[Steam] Subscribed to mod:', modId);
+      try {
+        const numericId = parseInt(modId);
+        steamworks.ugc.SubscribeItem(numericId);
+        
+        // Try to download immediately with high priority
+        try {
+          steamworks.ugc.DownloadItem(numericId, true);
+        } catch (downloadError) {
+          console.warn('[Steam] Download trigger failed for mod', modId, ':', downloadError.message);
+        }
+        
+        console.log('[Steam] Subscribed to mod:', modId);
+        results.push({ modId, success: true });
+      } catch (error) {
+        console.error('[Steam] Failed to subscribe to mod', modId, ':', error);
+        results.push({ modId, success: false, error: error.message });
+      }
     }
     
-    return { success: true };
+    return { success: true, results };
   } catch (error) {
     console.error('[Steam] Subscribe error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Get download progress for multiple mods
+ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
+  if (!steamworks) {
+    return { success: false, error: 'Steam not available' };
+  }
+
+  try {
+    const progress = {};
+    
+    for (const modId of modIds) {
+      try {
+        const numericId = parseInt(modId);
+        const itemState = steamworks.ugc.GetItemState(numericId);
+        
+        // Item state flags (bitwise)
+        const k_EItemStateNone = 0;
+        const k_EItemStateSubscribed = 1;
+        const k_EItemStateLegacyItem = 2;
+        const k_EItemStateInstalled = 4;
+        const k_EItemStateNeedsUpdate = 8;
+        const k_EItemStateDownloading = 16;
+        const k_EItemStateDownloadPending = 32;
+        
+        const isSubscribed = (itemState & k_EItemStateSubscribed) !== 0;
+        const isInstalled = (itemState & k_EItemStateInstalled) !== 0;
+        const isDownloading = (itemState & k_EItemStateDownloading) !== 0;
+        const isDownloadPending = (itemState & k_EItemStateDownloadPending) !== 0;
+        const needsUpdate = (itemState & k_EItemStateNeedsUpdate) !== 0;
+        
+        let downloadInfo = null;
+        
+        // Get download progress if downloading
+        if (isDownloading || needsUpdate) {
+          try {
+            const info = steamworks.ugc.GetItemDownloadInfo(numericId);
+            if (info) {
+              downloadInfo = {
+                bytesDownloaded: info.bytesDownloaded || 0,
+                bytesTotal: info.bytesTotal || 0,
+                progress: info.bytesTotal > 0 ? (info.bytesDownloaded / info.bytesTotal) * 100 : 0
+              };
+            }
+          } catch (err) {
+            console.warn('[Steam] Failed to get download info for mod', modId, ':', err.message);
+          }
+        }
+        
+        // Get install info if installed
+        let installInfo = null;
+        if (isInstalled) {
+          try {
+            const info = steamworks.ugc.GetItemInstallInfo(numericId);
+            if (info) {
+              installInfo = {
+                sizeOnDisk: info.sizeOnDisk || 0,
+                folder: info.folder || '',
+                timestamp: info.timestamp || 0
+              };
+            }
+          } catch (err) {
+            console.warn('[Steam] Failed to get install info for mod', modId, ':', err.message);
+          }
+        }
+        
+        progress[modId] = {
+          modId,
+          isSubscribed,
+          isInstalled,
+          isDownloading,
+          isDownloadPending,
+          needsUpdate,
+          downloadInfo,
+          installInfo,
+          state: isInstalled ? 'installed' : 
+                 isDownloading ? 'downloading' : 
+                 isDownloadPending ? 'pending' : 
+                 isSubscribed ? 'subscribed' : 'none'
+        };
+      } catch (error) {
+        console.error('[Steam] Failed to get state for mod', modId, ':', error);
+        progress[modId] = {
+          modId,
+          error: error.message,
+          state: 'error'
+        };
+      }
+    }
+    
+    return { success: true, progress };
+  } catch (error) {
+    console.error('[Steam] Get download progress error:', error);
     return { success: false, error: error.message };
   }
 });
