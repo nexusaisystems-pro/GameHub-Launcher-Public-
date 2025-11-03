@@ -78,17 +78,59 @@ function detectSteamPath() {
   return null;
 }
 
-// Detect DayZ installation path
+// Parse Steam's libraryfolders.vdf to find all Steam library locations
+function parseLibraryFolders(steamPath) {
+  if (!steamPath) return [];
+
+  const libraryFoldersPath = path.join(steamPath, 'steamapps', 'libraryfolders.vdf');
+  
+  if (!fs.existsSync(libraryFoldersPath)) {
+    console.log('[Steam] libraryfolders.vdf not found:', libraryFoldersPath);
+    return [steamPath]; // Return primary Steam path as fallback
+  }
+
+  try {
+    const vdfContent = fs.readFileSync(libraryFoldersPath, 'utf8');
+    const libraries = [steamPath]; // Always include primary Steam path
+    
+    // Parse VDF format manually (simple regex approach for "path" fields)
+    // Format: "path" "C:\\SteamLibrary" or "path" "D:\\Games\\Steam"
+    const pathMatches = vdfContent.matchAll(/"path"\s+"([^"]+)"/g);
+    
+    for (const match of pathMatches) {
+      const libraryPath = match[1].replace(/\\\\/g, '\\'); // Normalize path separators
+      if (libraryPath && !libraries.includes(libraryPath)) {
+        libraries.push(libraryPath);
+      }
+    }
+    
+    console.log(`[Steam] Found ${libraries.length} Steam libraries:`, libraries);
+    return libraries;
+  } catch (error) {
+    console.error('[Steam] Error parsing libraryfolders.vdf:', error);
+    return [steamPath]; // Return primary Steam path as fallback
+  }
+}
+
+// Detect DayZ installation path (checks all Steam libraries)
 function detectDayZPath(steamPath) {
   if (!steamPath) return null;
 
-  const dayzPath = path.join(steamPath, 'steamapps', 'common', 'DayZ');
+  // Get all Steam library locations
+  const libraries = parseLibraryFolders(steamPath);
   
-  if (fs.existsSync(dayzPath)) {
-    store.set('dayzPath', dayzPath);
-    return dayzPath;
+  // Check each library for DayZ installation
+  for (const library of libraries) {
+    const dayzPath = path.join(library, 'steamapps', 'common', 'DayZ');
+    
+    if (fs.existsSync(dayzPath)) {
+      console.log(`[Steam] DayZ found in library: ${library}`);
+      store.set('dayzPath', dayzPath);
+      return dayzPath;
+    }
   }
 
+  console.log('[Steam] DayZ not found in any Steam library');
   return null;
 }
 
