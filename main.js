@@ -554,12 +554,25 @@ async function prepareModStaging(steamPath, dayzPath, requiredMods) {
     }
     
     // Create junction
+    console.log(`[Mod Staging] Creating junction:`);
+    console.log(`  Source: ${workshopPath}`);
+    console.log(`  Target: ${junctionPath}`);
+    
     const result = await createModJunction(workshopPath, junctionPath);
     
     if (result.success) {
-      stagedMods.push(alias);
-      newCache[workshopId] = junctionPath;
-      console.log(`[Mod Staging] ✓ Staged: ${alias}`);
+      // Verify junction was actually created
+      if (fs.existsSync(junctionPath)) {
+        stagedMods.push(alias);
+        newCache[workshopId] = junctionPath;
+        console.log(`[Mod Staging] ✓ Staged: ${alias}`);
+      } else {
+        failures.push({ 
+          mod: modName, 
+          error: 'Junction creation reported success but junction does not exist' 
+        });
+        console.error(`[Mod Staging] ✗ Junction does not exist after creation: ${junctionPath}`);
+      }
     } else {
       failures.push({ 
         mod: modName, 
@@ -751,7 +764,18 @@ async function launchDayZ(serverAddress, requiredMods) {
       console.log('[Launch] DayZ BE exe:', dayzBEExe);
       console.log('[Launch] Arguments:', args.join(' '));
       console.log('[Launch] Mod count:', stagingResult.stagedMods.length);
+      console.log('[Launch] Staged mods:', stagingResult.stagedMods);
       console.log('[Launch] Server:', serverAddress);
+      
+      // Log full mod paths for debugging
+      if (stagingResult.stagedMods.length > 0) {
+        console.log('[Launch] Full mod paths:');
+        stagingResult.stagedMods.forEach(alias => {
+          const fullPath = path.join(dayzPath, 'GameHubMods', alias);
+          const exists = fs.existsSync(fullPath);
+          console.log(`  ${exists ? '✓' : '✗'} ${fullPath}`);
+        });
+      }
       
       // Launch using spawn for proper process handling
       const dayzProcess = spawn(dayzBEExe, args, {
