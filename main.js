@@ -906,39 +906,38 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     
     let modsToCheck = requiredMods || [];
     
-    // If no workshop IDs provided, try A2S query with AGGRESSIVE timeout (non-blocking)
-    if (!hasWorkshopIds && requiredMods && requiredMods.length > 0) {
-      console.log('[Launch] No workshop IDs in mod data, querying server with 2s timeout...');
+    // DZSA Launcher approach: ALWAYS query server via A2S if we don't have complete mod data
+    // This works on desktop (local UDP access) even though it fails on Replit backend
+    if (!hasWorkshopIds) {
+      console.log('[Launch] No complete mod data from backend, querying server directly via A2S...');
       
       try {
-        // Add extra timeout wrapper to ensure it NEVER blocks longer than 2 seconds
-        const AGGRESSIVE_TIMEOUT = 2000; // 2 seconds max
+        // Add timeout wrapper to ensure it doesn't block forever
+        const AGGRESSIVE_TIMEOUT = 3000; // 3 seconds max
         const a2sWithTimeout = Promise.race([
           queryServerMods(serverAddress),
           new Promise((_, reject) => 
-            setTimeout(() => reject(new Error('Aggressive timeout - proceeding without A2S')), AGGRESSIVE_TIMEOUT)
+            setTimeout(() => reject(new Error('A2S timeout - proceeding with fallback')), AGGRESSIVE_TIMEOUT)
           )
         ]);
         
         const a2sResult = await a2sWithTimeout;
         
         if (a2sResult.success && a2sResult.mods.length > 0) {
-          console.log(`[Launch] ✓ A2S query found ${a2sResult.mods.length} mods with workshop IDs`);
+          console.log(`[Launch] ✓ A2S query succeeded! Found ${a2sResult.mods.length} mods with workshop IDs`);
           modsToCheck = a2sResult.mods;
         } else {
-          console.warn(`[Launch] ✗ A2S query failed: ${a2sResult.error || 'unknown error'}`);
-          console.log(`[Launch] → Fallback: Will use name matching for ${requiredMods.length} mods`);
-          modsToCheck = requiredMods;
+          console.warn(`[Launch] ✗ A2S query returned no mods: ${a2sResult.error || 'server may be vanilla or unreachable'}`);
+          // If we got mods from backend (even without IDs), keep them for name matching
+          modsToCheck = requiredMods || [];
         }
       } catch (timeoutError) {
         console.warn(`[Launch] ⏱ A2S query timed out: ${timeoutError.message}`);
-        console.log(`[Launch] → Fallback: Will use name matching for ${requiredMods.length} mods`);
-        modsToCheck = requiredMods;
+        console.log(`[Launch] → Fallback: Using backend data (if any) or treating as vanilla`);
+        modsToCheck = requiredMods || [];
       }
-    } else if (!requiredMods || requiredMods.length === 0) {
-      console.log('[Launch] No mods required (vanilla server)');
     } else {
-      console.log(`[Launch] Using ${modsToCheck.length} mods with workshop IDs`);
+      console.log(`[Launch] Using ${modsToCheck.length} mods with workshop IDs from backend`);
     }
 
     // Scan installed mods for presence check
