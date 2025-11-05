@@ -1104,17 +1104,19 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       
       if (missing.length > 0) {
         console.log(`[Launch] ✗ Cannot verify ${missing.length} mods (no workshop IDs, similarity matching failed)`);
-        console.log('[Launch] → These mods may not be installed. Please verify manually.');
+        console.log('[Launch] → Mods without workshop IDs cannot be auto-downloaded');
         
-        // Return error with helpful message
+        // CRITICAL FIX: Don't return mods without workshop IDs in missingMods
+        // The download UI expects all mods to have valid steamWorkshopId
+        // Instead, show a warning but don't offer download for these mods
+        const modsList = missing.map(m => `  • ${m.name}`).join('\n');
+        const errorMessage = `Cannot verify ${missing.length} mod(s). These mods don't have workshop IDs and couldn't be matched by name:\n\n${modsList}\n\nPlease install these mods manually from Steam Workshop before launching.`;
+        
         return {
           canLaunch: false,
-          missingMods: missing.map(m => ({
-            ...m,
-            name: m.name + ' (Cannot verify - no workshop ID)',
-            steamWorkshopId: null
-          })),
-          error: `Cannot verify ${missing.length} mods. Please ensure all required mods are installed before launching.`
+          missingMods: [], // Don't return mods without IDs - they can't be downloaded
+          error: errorMessage,
+          unverifiableMods: missing // Track them separately for logging
         };
       }
       
