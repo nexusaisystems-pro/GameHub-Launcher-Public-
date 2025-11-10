@@ -29,7 +29,8 @@ const store = new Store({
     watchlist: [],
     additionalParameters: '',
     authToken: null,
-    authUser: null
+    authUser: null,
+    sessionId: null // CRITICAL: Shared sessionId for backend sync with web browser
   }
 });
 
@@ -1011,6 +1012,29 @@ function createWindow() {
 }
 
 // IPC Handlers
+// CRITICAL: Get or generate sessionId for backend sync
+// This ensures desktop and web use the same sessionId
+ipcMain.handle('get-session-id', async () => {
+  let sessionId = store.get('sessionId');
+  if (!sessionId) {
+    // Generate new sessionId (same format as web: nanoid)
+    const { nanoid } = require('nanoid');
+    sessionId = nanoid();
+    store.set('sessionId', sessionId);
+    console.log('[Desktop] Generated new sessionId:', sessionId);
+  } else {
+    console.log('[Desktop] Retrieved existing sessionId:', sessionId);
+  }
+  return sessionId;
+});
+
+// Save sessionId to electron-store (called from renderer)
+ipcMain.handle('save-session-id', async (event, sessionId) => {
+  store.set('sessionId', sessionId);
+  console.log('[Desktop] Saved sessionId to electron-store:', sessionId);
+  return { success: true };
+});
+
 ipcMain.handle('get-installed-mods', async () => {
   const steamPath = store.get('steamPath');
   return scanInstalledMods(steamPath);
