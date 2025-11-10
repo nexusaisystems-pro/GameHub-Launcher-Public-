@@ -438,22 +438,27 @@ async function queryServerMods(serverAddress) {
   try {
     console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
     
-    // Wrap the query in a Promise.race with proper cleanup
+    // Wrap the query in a Promise.race with proper timeout handling
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('A2S query timeout')), TIMEOUT_MS);
+      timeoutId = setTimeout(() => {
+        reject(new Error('A2S query timeout'));
+      }, TIMEOUT_MS);
     });
     
-    const queryPromise = queryGameServerRules(serverAddress, RETRY_ATTEMPTS, TIMEOUT_MS)
-      .finally(() => {
-        clearTimeout(timeoutId); // Clear timeout when query settles (success or error)
-      });
+    const queryPromise = queryGameServerRules(serverAddress, RETRY_ATTEMPTS, TIMEOUT_MS);
     
-    // Race between query and timeout
-    // Silence the queryPromise if timeout wins (prevent unhandled rejection)
-    const result = await Promise.race([queryPromise, timeoutPromise]).finally(() => {
-      queryPromise.catch(() => {}); // Absorb any late rejection from queryPromise
-    });
+    // Race between query and timeout with proper cleanup
+    let result;
+    try {
+      result = await Promise.race([queryPromise, timeoutPromise]);
+      clearTimeout(timeoutId);
+    } catch (error) {
+      clearTimeout(timeoutId);
+      // Absorb any late rejection from queryPromise if timeout won
+      queryPromise.catch(() => {});
+      throw error;
+    }
     
     console.log(`[A2S Query] ✓ Received ${result.ruleCount} rules from server`);
     
@@ -580,6 +585,10 @@ async function prepareModStaging(steamPath, dayzPath, requiredMods) {
   const junctionCache = store.get('modJunctionCache', {});
   const newCache = {};
   
+  // Get all Steam library locations for multi-library support
+  const libraries = parseLibraryFolders(steamPath);
+  console.log(`[Mod Staging] Checking ${libraries.length} Steam libraries for workshop mods`);
+  
   for (const mod of requiredMods) {
     const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
     
@@ -588,12 +597,20 @@ async function prepareModStaging(steamPath, dayzPath, requiredMods) {
       continue;
     }
     
-    // Workshop folder path
-    const workshopPath = path.join(steamPath, 'steamapps', 'workshop', 'content', '221100', workshopId);
+    // Search for workshop folder in ALL Steam libraries (DZSA Launcher approach)
+    let workshopPath = null;
+    for (const library of libraries) {
+      const testPath = path.join(library, 'steamapps', 'workshop', 'content', '221100', workshopId);
+      if (fs.existsSync(testPath)) {
+        workshopPath = testPath;
+        console.log(`[Mod Staging] Found mod ${workshopId} in library: ${library}`);
+        break;
+      }
+    }
     
-    // Check if mod actually exists in workshop
-    if (!fs.existsSync(workshopPath)) {
-      console.warn(`[Mod Staging] ⚠ Workshop folder not found: ${workshopPath}`);
+    // Check if mod was found in any library
+    if (!workshopPath) {
+      console.warn(`[Mod Staging] ⚠ Workshop folder not found in ANY library for mod: ${workshopId}`);
       failures.push({ 
         mod: mod.name || workshopId, 
         error: 'Mod not installed in Steam Workshop' 
