@@ -420,13 +420,16 @@ function matchModByName(serverModName, installedMods) {
     }
   }
   
-  // Only return matches with decent confidence (>50%)
-  if (bestScore > 50) {
-    console.log(`[Mod Matcher] Matched "${serverModName}" to "${bestMatch.name}" (score: ${bestScore})`);
+  // Only return matches with high confidence (>=80%)
+  // Raised from 50% to prevent false matches with similar mod names
+  const SIMILARITY_THRESHOLD = 80;
+  
+  if (bestScore >= SIMILARITY_THRESHOLD) {
+    console.log(`[Mod Matcher] ✓ Matched "${serverModName}" to "${bestMatch.name}" (score: ${bestScore})`);
     return bestMatch;
   }
   
-  console.log(`[Mod Matcher] No confident match for "${serverModName}" (best score: ${bestScore})`);
+  console.log(`[Mod Matcher] ✗ No confident match for "${serverModName}" (best score: ${bestScore}, threshold: ${SIMILARITY_THRESHOLD})`);
   return null;
 }
 
@@ -742,14 +745,15 @@ async function prepareModStaging(steamPath, dayzPath, requiredMods) {
 // Launch DayZ with mods - Returns a Promise with timeout protection
 async function launchDayZ(serverAddress, requiredMods) {
   return new Promise(async (resolve) => {
-    // Add timeout protection - if spawn event never fires within 10 seconds, treat as error
+    // Add timeout protection - if spawn event never fires within 20 seconds, treat as error
+    // Increased from 10s to 20s to support slow HDDs and heavily loaded systems
     const timeoutId = setTimeout(() => {
       console.error('[Launch] ✗ Launch timeout - DayZ_BE.exe spawn event never fired');
       resolve({ 
         success: false, 
         error: 'Launch timeout - DayZ process did not start. Please try launching manually or check DayZ is installed correctly.' 
       });
-    }, 10000); // 10 second timeout
+    }, 20000); // 20 second timeout (doubled from 10s for slow systems)
     
     try {
       const steamPath = store.get('steamPath');
