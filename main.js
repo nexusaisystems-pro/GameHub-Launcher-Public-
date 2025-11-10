@@ -41,20 +41,26 @@ const BACKEND_URL = process.env.NODE_ENV === 'development'
 // Protocol registration will happen in app.whenReady() for Windows compatibility
 
 let mainWindow;
-let steamworks;
+let steamworks; // CRITICAL: This stores the Steamworks CLIENT object (not module)
 let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before window is ready
 let callbackServer = null; // Local HTTP server for OAuth callbacks
 let callbackServerTimeout = null; // Timeout to close server if no callback received
 
 // Initialize Steamworks if available
+// CRITICAL FIX: Must store the CLIENT object returned by init(), not the module
+// The client has the .ugc property needed for GetItemState, SubscribeItem, etc.
 function initSteam() {
   try {
-    steamworks = require('steamworks.js');
-    const client = steamworks.init(221100); // DayZ App ID
+    const steamworksModule = require('steamworks.js');
+    steamworks = steamworksModule.init(221100); // DayZ App ID - store CLIENT in global
     console.log('[Steam] Initialized successfully');
-    return client;
+    console.log('[Steam] Client object stored:', !!steamworks);
+    console.log('[Steam] UGC API available:', !!steamworks?.ugc);
+    return steamworks;
   } catch (error) {
-    console.log('[Steam] Not available or not logged in:', error.message);
+    console.error('[Steam] Not available or initialization failed:', error.message);
+    console.error('[Steam] Stack:', error.stack);
+    steamworks = null; // Ensure it's null on failure
     return null;
   }
 }
