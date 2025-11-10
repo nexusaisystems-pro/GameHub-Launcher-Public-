@@ -474,10 +474,32 @@ async function queryServerMods(serverAddress) {
     const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
     console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs:`, workshopIds.slice(0, 10));
     
+    // Create initial mod list with generic names
     const mods = workshopIds.map(id => ({
       name: `Mod_${id}`,
       steamWorkshopId: parseInt(id.trim())
     }));
+    
+    // Fetch real mod names from Steam Workshop API (DZSA Launcher approach)
+    try {
+      console.log(`[A2S Query] Fetching mod names from Steam Workshop API...`);
+      const modDetails = await fetchWorkshopModDetails(workshopIds);
+      
+      // Update mod names with real titles from Steam API
+      for (let i = 0; i < mods.length; i++) {
+        const detail = modDetails.find(d => d.publishedfileid === workshopIds[i]);
+        if (detail && detail.title) {
+          mods[i].name = detail.title;
+          console.log(`[A2S Query] ✓ Resolved mod name: "${detail.title}" (${workshopIds[i]})`);
+        }
+      }
+      
+      console.log(`[A2S Query] ✓ Resolved ${modDetails.length}/${workshopIds.length} mod names from Steam API`);
+    } catch (error) {
+      console.warn('[A2S Query] Failed to fetch mod names from Steam API:', error.message);
+      console.warn('[A2S Query] Continuing with generic mod names (Mod_{id})');
+      // Continue with generic names - not a fatal error
+    }
     
     return { success: true, mods };
   } catch (error) {
@@ -547,20 +569,53 @@ async function createModJunction(targetPath, junctionPath) {
       // Fallback to PowerShell if fs.symlink fails (permission issues)
       console.warn(`[Junction] fs.symlink failed, trying PowerShell: ${error.message}`);
       
-      const psCommand = `New-Item -ItemType Junction -Path "${junctionPath}" -Target "${targetPath}" -Force`;
-      exec(`powershell -Command "${psCommand}"`, (psError, stdout, stderr) => {
-        if (psError) {
-          console.error(`[Junction] ✗ PowerShell failed:`, psError.message);
-          console.error(`[Junction] stderr:`, stderr);
+      // Use single quotes to avoid escaping issues and add execution policy bypass
+      const psCommand = `New-Item -ItemType Junction -Path '${junctionPath}' -Target '${targetPath}' -Force`;
+      const psArgs = [
+        '-ExecutionPolicy', 'Bypass',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command', psCommand
+      ];
+      
+      console.log(`[Junction] PowerShell command: ${psCommand}`);
+      
+      const psProc = spawn('powershell.exe', psArgs, { 
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      
+      let stdout = '';
+      let stderr = '';
+      
+      psProc.stdout.on('data', (data) => { 
+        stdout += data.toString(); 
+      });
+      
+      psProc.stderr.on('data', (data) => { 
+        stderr += data.toString(); 
+      });
+      
+      psProc.on('error', (spawnError) => {
+        console.error(`[Junction] ✗ PowerShell spawn error:`, spawnError.message);
+        resolve({ 
+          success: false, 
+          error: `Failed to spawn PowerShell: ${spawnError.message}` 
+        });
+      });
+      
+      psProc.on('close', (code) => {
+        if (code === 0) {
+          console.log(`[Junction] ✓ Created via PowerShell: ${junctionPath}`);
+          resolve({ success: true });
+        } else {
+          const errorMsg = stderr.trim() || stdout.trim() || `PowerShell exited with code ${code}`;
+          console.error(`[Junction] ✗ PowerShell failed (exit ${code}):`, errorMsg);
           resolve({ 
             success: false, 
-            error: `Failed to create junction: ${psError.message}` 
+            error: `PowerShell failed: ${errorMsg}` 
           });
-          return;
         }
-        
-        console.log(`[Junction] ✓ Created via PowerShell: ${junctionPath}`);
-        resolve({ success: true });
       });
     });
   });
