@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Get installed mods
   getInstalledMods: () => ipcRenderer.invoke('get-installed-mods'),
   
+  // Get mod inventory with usage tracking (for Mod Manager)
+  getModInventory: () => ipcRenderer.invoke('get-mod-inventory'),
+  
   // Get subscribed mods with Steam Workshop details
   getSubscribedMods: () => ipcRenderer.invoke('get-subscribed-mods'),
   

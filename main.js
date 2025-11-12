@@ -200,7 +200,8 @@ function scanInstalledMods(steamPath) {
               workshopId,
               name: modName,
               path: modPath,
-              size: getFolderSize(modPath)
+              size: getFolderSize(modPath),
+              installedAt: stat.mtime.toISOString() // Installation/last modified timestamp
             });
           }
         } catch (statError) {
@@ -214,6 +215,34 @@ function scanInstalledMods(steamPath) {
 
   console.log(`[Mods] ✓ Scan complete: Found ${allMods.length} installed mods across ${libraries.length} libraries`);
   return allMods;
+}
+
+// Get mod inventory with usage tracking and classification
+function getModInventoryWithTracking() {
+  const steamPath = store.get('steamPath');
+  const installedMods = scanInstalledMods(steamPath);
+  
+  // Get usage history
+  const modUsageHistory = store.get('modUsageHistory', {});
+  
+  // Get favorites and recent servers for classification
+  const favorites = store.get('favorites', []);
+  const latestJoined = store.get('latestJoined', []).slice(0, 10); // Last 10 joined servers
+  
+  // Enhance mods with usage data and classification
+  return installedMods.map(mod => {
+    const usage = modUsageHistory[mod.workshopId];
+    const lastUsed = usage ? usage.lastUsed : null;
+    const lastUsedWith = usage ? usage.serverAddress : null;
+    
+    return {
+      ...mod,
+      lastUsed,
+      lastUsedWith,
+      // Classification will be done on frontend with full server mod lists
+      classification: 'unknown'
+    };
+  });
 }
 
 // Get folder size
@@ -1040,6 +1069,11 @@ ipcMain.handle('get-installed-mods', async () => {
   return scanInstalledMods(steamPath);
 });
 
+// Get mod inventory with usage tracking for Mod Manager
+ipcMain.handle('get-mod-inventory', async () => {
+  return getModInventoryWithTracking();
+});
+
 ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) => {
   try {
     console.log('[Launch] Received launch request:', { 
@@ -1255,6 +1289,22 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       endpoint: { ip, port: parseInt(port) }
     });
     store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
+
+    // Track mod usage for cleanup recommendations
+    console.log('[Launch] Tracking mod usage...');
+    const modUsageHistory = store.get('modUsageHistory', {});
+    const now = new Date().toISOString();
+    for (const mod of modsToCheck) {
+      const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
+      if (workshopId) {
+        modUsageHistory[workshopId] = {
+          lastUsed: now,
+          serverAddress: serverAddress,
+          serverName: null // Could be enhanced later
+        };
+      }
+    }
+    store.set('modUsageHistory', modUsageHistory);
 
     console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
     return {
