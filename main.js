@@ -1263,6 +1263,9 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     });
     store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
 
+    // Record mod usage metadata for mods management
+    recordModUsageMetadata(serverAddress, modsToCheck);
+
     console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
     return {
       canLaunch: true,
@@ -1875,6 +1878,202 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
   } catch (error) {
     console.error('[Ping] Batch ping error:', error);
     return { success: false, error: error.message };
+  }
+});
+
+// MODS MANAGEMENT HELPER FUNCTIONS
+// Record mod usage metadata when joining a server
+function recordModUsageMetadata(serverAddress, mods) {
+  try {
+    const modUsage = store.get('modUsage', {});
+    const timestamp = new Date().toISOString();
+    
+    for (const mod of mods) {
+      const workshopId = (mod.steamWorkshopId || mod.workshopId)?.toString();
+      if (workshopId) {
+        if (!modUsage[workshopId]) {
+          modUsage[workshopId] = {
+            lastUsed: timestamp,
+            usageSources: [serverAddress]
+          };
+        } else {
+          modUsage[workshopId].lastUsed = timestamp;
+          if (!modUsage[workshopId].usageSources.includes(serverAddress)) {
+            modUsage[workshopId].usageSources.push(serverAddress);
+          }
+        }
+      }
+    }
+    store.set('modUsage', modUsage);
+    console.log(`[ModUsage] Recorded usage for ${mods.length} mods on server ${serverAddress}`);
+  } catch (error) {
+    console.error('[ModUsage] Failed to record mod usage:', error);
+  }
+}
+
+// MODS MANAGEMENT IPC HANDLERS
+// Get installed mods with enriched metadata (size, last used, usage stats)
+ipcMain.handle('get-mods-with-metadata', async () => {
+  try {
+    const steamPath = store.get('steamPath');
+    const installedMods = scanInstalledMods(steamPath);
+    const modUsage = store.get('modUsage', {});
+    
+    // Enrich installed mods with usage metadata
+    const enrichedMods = installedMods.map(mod => {
+      const usage = modUsage[mod.workshopId] || {};
+      return {
+        ...mod,
+        lastUsed: usage.lastUsed || null,
+        usageSources: usage.usageSources || [],
+        usedByServers: (usage.usageSources || []).length
+      };
+    });
+    
+    // Calculate total disk usage
+    const totalSize = enrichedMods.reduce((sum, mod) => sum + (mod.size || 0), 0);
+    const totalMods = enrichedMods.length;
+    
+    return {
+      success: true,
+      mods: enrichedMods,
+      totalSize,
+      totalMods
+    };
+  } catch (error) {
+    console.error('[Mods] Get mods with metadata error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Get unused mods (not required by any favorited or recent servers)
+ipcMain.handle('get-unused-mods', async () => {
+  try {
+    const steamPath = store.get('steamPath');
+    const installedMods = scanInstalledMods(steamPath);
+    const modUsage = store.get('modUsage', {});
+    const favorites = store.get('favorites', []);
+    const latestJoined = store.get('latestJoined', []);
+    
+    // Helper to normalize server address from various formats
+    const normalizeServerAddress = (entry) => {
+      // Plain string: "ip:port"
+      if (typeof entry === 'string') {
+        return entry;
+      }
+      // Object with serverAddress field (legacy)
+      if (entry.serverAddress) {
+        return entry.serverAddress;
+      }
+      // Object with endpoint: {ip, port}
+      if (entry.endpoint && entry.endpoint.ip && entry.endpoint.port) {
+        return `${entry.endpoint.ip}:${entry.endpoint.port}`;
+      }
+      return null;
+    };
+    
+    // Build set of active server addresses (favorites + recent)
+    const activeServers = new Set();
+    
+    // Add favorites (normalize from various formats)
+    favorites.forEach(server => {
+      const address = normalizeServerAddress(server);
+      if (address) activeServers.add(address);
+    });
+    
+    // Add recent servers (normalize format)
+    latestJoined.forEach(entry => {
+      const address = normalizeServerAddress(entry);
+      if (address) activeServers.add(address);
+    });
+    
+    console.log(`[Mods] Checking against ${activeServers.size} active servers (${favorites.length} favorites + ${latestJoined.length} recent)`);
+    
+    // Filter mods not used by any active server
+    const unusedMods = installedMods.filter(mod => {
+      const usage = modUsage[mod.workshopId];
+      
+      // No usage data = unused
+      if (!usage || !usage.usageSources || usage.usageSources.length === 0) {
+        return true;
+      }
+      
+      // Check if any usage source matches an active server
+      const usedByActiveServer = usage.usageSources.some(server => activeServers.has(server));
+      return !usedByActiveServer;
+    });
+    
+    // Calculate potential disk space savings
+    const reclaimableSpace = unusedMods.reduce((sum, mod) => sum + (mod.size || 0), 0);
+    
+    console.log(`[Mods] Found ${unusedMods.length} unused mods (${reclaimableSpace} bytes reclaimable)`);
+    
+    return {
+      success: true,
+      unusedMods: unusedMods.map(mod => ({
+        ...mod,
+        lastUsed: modUsage[mod.workshopId]?.lastUsed || null,
+        usageSources: modUsage[mod.workshopId]?.usageSources || []
+      })),
+      reclaimableSpace,
+      unusedCount: unusedMods.length,
+      activeServerCount: activeServers.size
+    };
+  } catch (error) {
+    console.error('[Mods] Get unused mods error:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Bulk unsubscribe from multiple mods
+ipcMain.handle('unsubscribe-from-mods-bulk', async (event, { workshopIds, deleteFiles = false }) => {
+  if (!steamworks) {
+    return { success: false, error: 'Steam not available', results: [] };
+  }
+
+  try {
+    console.log(`[Mods] Bulk unsubscribing from ${workshopIds.length} mods...`);
+    const results = [];
+    const steamPath = store.get('steamPath');
+    
+    for (const workshopId of workshopIds) {
+      try {
+        // Unsubscribe via Steamworks
+        steamworks.ugc.UnsubscribeItem(parseInt(workshopId));
+        console.log(`[Mods] ✓ Unsubscribed: ${workshopId}`);
+        
+        // Optionally delete local files
+        if (deleteFiles && steamPath) {
+          const libraries = parseLibraryFolders(steamPath);
+          for (const library of libraries) {
+            const modPath = path.join(library, 'steamapps', 'workshop', 'content', '221100', workshopId);
+            if (fs.existsSync(modPath)) {
+              fs.rmSync(modPath, { recursive: true, force: true });
+              console.log(`[Mods] ✓ Deleted files: ${workshopId}`);
+              break;
+            }
+          }
+        }
+        
+        // Remove from modUsage tracking
+        const modUsage = store.get('modUsage', {});
+        delete modUsage[workshopId];
+        store.set('modUsage', modUsage);
+        
+        results.push({ workshopId, success: true });
+      } catch (error) {
+        console.error(`[Mods] ✗ Failed to unsubscribe ${workshopId}:`, error);
+        results.push({ workshopId, success: false, error: error.message });
+      }
+    }
+    
+    const successful = results.filter(r => r.success).length;
+    console.log(`[Mods] Bulk unsubscribe complete: ${successful}/${workshopIds.length} successful`);
+    
+    return { success: true, results, successful, total: workshopIds.length };
+  } catch (error) {
+    console.error('[Mods] Bulk unsubscribe error:', error);
+    return { success: false, error: error.message, results: [] };
   }
 });
 
