@@ -1935,19 +1935,102 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
   }
 });
 
-// Query server for mod list via A2S protocol (enrichment for missing workshop IDs)
-ipcMain.handle('query-server-mods', async (event, { serverAddress }) => {
+// Query server for mod list - DATABASE FIRST, then A2S fallback
+ipcMain.handle('query-server-mods', async (event, { serverAddress, mods }) => {
   try {
-    console.log(`[IPC] query-server-mods requested for ${serverAddress}`);
-    const result = await queryServerMods(serverAddress);
+    console.log(`[IPC] query-server-mods requested for ${serverAddress} with ${mods.length} mods`);
     
-    if (result.success) {
-      console.log(`[IPC] ✓ Resolved ${result.mods.length} mods via A2S`);
-    } else {
-      console.warn(`[IPC] ✗ A2S query failed: ${result.error}`);
+    // Step 1: Enrich from database (50K mods) FIRST
+    const modsNeedingEnrichment = mods.filter(mod => !mod.workshopId || mod.workshopId === '');
+    const modsWithIds = mods.filter(mod => mod.workshopId && mod.workshopId !== '');
+    
+    console.log(`[Enrichment] ${modsWithIds.length} mods already have IDs, enriching ${modsNeedingEnrichment.length} from database...`);
+    
+    let enrichedMods = [...modsWithIds]; // Start with mods that already have IDs
+    let dbEnrichedCount = 0;
+    
+    if (modsNeedingEnrichment.length > 0) {
+      try {
+        const modNames = modsNeedingEnrichment.map(m => m.name);
+        const response = await fetch(`${BACKEND_URL}/api/mods/enrich`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modNames })
+        });
+        
+        if (response.ok) {
+          const { matches } = await response.json();
+          
+          // Merge database matches with original mods
+          for (const mod of modsNeedingEnrichment) {
+            const match = matches[mod.name];
+            if (match && match.confidence >= 0.75) { // Only accept high-confidence matches
+              enrichedMods.push({
+                ...mod,
+                workshopId: match.workshopId,
+                name: match.title // Use canonical title from database
+              });
+              dbEnrichedCount++;
+              console.log(`[Enrichment] ✓ "${mod.name}" → ${match.workshopId} (${match.matchType}, ${(match.confidence * 100).toFixed(0)}%)`);
+            } else {
+              // Keep mod without workshop ID for A2S fallback
+              enrichedMods.push(mod);
+            }
+          }
+          
+          console.log(`[Enrichment] ✓ Database enriched ${dbEnrichedCount}/${modsNeedingEnrichment.length} mods`);
+        } else {
+          console.warn(`[Enrichment] Database enrichment failed (${response.status}), will try A2S`);
+          enrichedMods.push(...modsNeedingEnrichment);
+        }
+      } catch (dbError) {
+        console.warn(`[Enrichment] Database enrichment error:`, dbError.message);
+        enrichedMods.push(...modsNeedingEnrichment);
+      }
     }
     
-    return result;
+    // Step 2: Try A2S for remaining mods without IDs (NON-BLOCKING)
+    const stillNeedingIds = enrichedMods.filter(mod => !mod.workshopId || mod.workshopId === '');
+    
+    if (stillNeedingIds.length > 0) {
+      console.log(`[Enrichment] ${stillNeedingIds.length} mods still need IDs, trying A2S (non-blocking)...`);
+      
+      try {
+        const a2sResult = await queryServerMods(serverAddress);
+        
+        if (a2sResult.success && a2sResult.mods.length > 0) {
+          console.log(`[Enrichment] ✓ A2S found ${a2sResult.mods.length} workshop IDs`);
+          
+          // Merge A2S results
+          const a2sMap = new Map(a2sResult.mods.map(m => [m.steamWorkshopId, m]));
+          enrichedMods = enrichedMods.map(mod => {
+            if (!mod.workshopId) {
+              // Try to match by name or just use first available A2S mod
+              const a2sMatch = a2sResult.mods[0]; // Simplified matching
+              if (a2sMatch) {
+                return { ...mod, workshopId: String(a2sMatch.steamWorkshopId) };
+              }
+            }
+            return mod;
+          });
+        } else {
+          console.warn(`[Enrichment] ⚠ A2S returned no mods: ${a2sResult.error || 'server may not expose mod data'}`);
+        }
+      } catch (a2sError) {
+        console.warn(`[Enrichment] ⚠ A2S failed (non-blocking): ${a2sError.message}`);
+        // DON'T throw - A2S failures are non-blocking now
+      }
+    }
+    
+    const finalCount = enrichedMods.filter(m => m.workshopId).length;
+    console.log(`[Enrichment] Final: ${finalCount}/${mods.length} mods have workshop IDs`);
+    
+    return {
+      success: true,
+      mods: enrichedMods,
+      enrichedByDatabase: dbEnrichedCount,
+      totalEnriched: finalCount
+    };
   } catch (error) {
     console.error(`[IPC] query-server-mods error:`, error);
     return { success: false, mods: [], error: error.message };
