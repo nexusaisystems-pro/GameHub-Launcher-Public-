@@ -1932,6 +1932,25 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
   }
 });
 
+// Query server for mod list via A2S protocol (enrichment for missing workshop IDs)
+ipcMain.handle('query-server-mods', async (event, { serverAddress }) => {
+  try {
+    console.log(`[IPC] query-server-mods requested for ${serverAddress}`);
+    const result = await queryServerMods(serverAddress);
+    
+    if (result.success) {
+      console.log(`[IPC] ✓ Resolved ${result.mods.length} mods via A2S`);
+    } else {
+      console.warn(`[IPC] ✗ A2S query failed: ${result.error}`);
+    }
+    
+    return result;
+  } catch (error) {
+    console.error(`[IPC] query-server-mods error:`, error);
+    return { success: false, mods: [], error: error.message };
+  }
+});
+
 // Handle protocol deep links (auth and join)
 async function handleProtocolUrl(url) {
   // If main window isn't ready yet, buffer the URL and process it later

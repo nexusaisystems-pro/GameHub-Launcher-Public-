@@ -65,6 +65,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pingServer: (data) => ipcRenderer.invoke('ping-server', data),
   pingServers: (data) => ipcRenderer.invoke('ping-servers', data),
   
+  // Query server mods via A2S (enrichment for missing workshop IDs)
+  queryServerMods: (data) => ipcRenderer.invoke('query-server-mods', data),
+  
   // Listen for desktop ready event
   onDesktopReady: (callback) => {
     ipcRenderer.on('desktop-ready', (event, data) => callback(data));
