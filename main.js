@@ -213,8 +213,19 @@ function scanInstalledMods(steamPath) {
     }
   }
 
-  console.log(`[Mods] ✓ Scan complete: Found ${allMods.length} installed mods across ${libraries.length} libraries`);
-  return allMods;
+  // Deduplicate mods by workshopId (in case mod exists in multiple libraries)
+  const uniqueMods = new Map();
+  allMods.forEach(mod => {
+    if (!uniqueMods.has(mod.workshopId)) {
+      uniqueMods.set(mod.workshopId, mod);
+    } else {
+      console.log(`[Mods] Skipping duplicate mod: ${mod.workshopId} at ${mod.path}`);
+    }
+  });
+  
+  const deduplicatedMods = Array.from(uniqueMods.values());
+  console.log(`[Mods] ✓ Scan complete: Found ${deduplicatedMods.length} unique mods (${allMods.length - deduplicatedMods.length} duplicates removed) across ${libraries.length} libraries`);
+  return deduplicatedMods;
 }
 
 // Get mod inventory with usage tracking and classification
