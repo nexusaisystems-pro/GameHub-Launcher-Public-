@@ -200,8 +200,7 @@ function scanInstalledMods(steamPath) {
               workshopId,
               name: modName,
               path: modPath,
-              size: getFolderSize(modPath),
-              installedAt: stat.mtime.toISOString() // Installation/last modified timestamp
+              size: getFolderSize(modPath)
             });
           }
         } catch (statError) {
@@ -213,47 +212,8 @@ function scanInstalledMods(steamPath) {
     }
   }
 
-  // Deduplicate mods by workshopId (in case mod exists in multiple libraries)
-  const uniqueMods = new Map();
-  allMods.forEach(mod => {
-    if (!uniqueMods.has(mod.workshopId)) {
-      uniqueMods.set(mod.workshopId, mod);
-    } else {
-      console.log(`[Mods] Skipping duplicate mod: ${mod.workshopId} at ${mod.path}`);
-    }
-  });
-  
-  const deduplicatedMods = Array.from(uniqueMods.values());
-  console.log(`[Mods] ✓ Scan complete: Found ${deduplicatedMods.length} unique mods (${allMods.length - deduplicatedMods.length} duplicates removed) across ${libraries.length} libraries`);
-  return deduplicatedMods;
-}
-
-// Get mod inventory with usage tracking and classification
-function getModInventoryWithTracking() {
-  const steamPath = store.get('steamPath');
-  const installedMods = scanInstalledMods(steamPath);
-  
-  // Get usage history
-  const modUsageHistory = store.get('modUsageHistory', {});
-  
-  // Get favorites and recent servers for classification
-  const favorites = store.get('favorites', []);
-  const latestJoined = store.get('latestJoined', []).slice(0, 10); // Last 10 joined servers
-  
-  // Enhance mods with usage data and classification
-  return installedMods.map(mod => {
-    const usage = modUsageHistory[mod.workshopId];
-    const lastUsed = usage ? usage.lastUsed : null;
-    const lastUsedWith = usage ? usage.serverAddress : null;
-    
-    return {
-      ...mod,
-      lastUsed,
-      lastUsedWith,
-      // Classification will be done on frontend with full server mod lists
-      classification: 'unknown'
-    };
-  });
+  console.log(`[Mods] ✓ Scan complete: Found ${allMods.length} installed mods across ${libraries.length} libraries`);
+  return allMods;
 }
 
 // Get folder size
@@ -511,21 +471,18 @@ async function queryServerMods(serverAddress) {
     }
     
     console.log(`[A2S Query] ✓ Received ${result.ruleCount} rules from server`);
-    console.log(`[A2S Query] Available rules:`, result.rules.map(r => r.name).join(', '));
     
     // Extract workshop IDs from server rules
     // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
     const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
     
     if (!modIdsRule || !modIdsRule.value) {
-      console.log('[A2S Query] ⚠ Server has no mods or modIds rule not found');
-      console.log('[A2S Query] This server may not expose mod information via A2S protocol');
+      console.log('[A2S Query] Server has no mods or modIds rule not found');
       return { success: true, mods: [] };
     }
     
     const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
-    console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs from modIds rule`);
-    console.log(`[A2S Query] Workshop IDs:`, workshopIds);
+    console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs:`, workshopIds.slice(0, 10));
     
     // Create initial mod list with generic names
     const mods = workshopIds.map(id => ({
@@ -1083,11 +1040,6 @@ ipcMain.handle('get-installed-mods', async () => {
   return scanInstalledMods(steamPath);
 });
 
-// Get mod inventory with usage tracking for Mod Manager
-ipcMain.handle('get-mod-inventory', async () => {
-  return getModInventoryWithTracking();
-});
-
 ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) => {
   try {
     console.log('[Launch] Received launch request:', { 
@@ -1303,22 +1255,6 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       endpoint: { ip, port: parseInt(port) }
     });
     store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
-
-    // Track mod usage for cleanup recommendations
-    console.log('[Launch] Tracking mod usage...');
-    const modUsageHistory = store.get('modUsageHistory', {});
-    const now = new Date().toISOString();
-    for (const mod of modsToCheck) {
-      const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
-      if (workshopId) {
-        modUsageHistory[workshopId] = {
-          lastUsed: now,
-          serverAddress: serverAddress,
-          serverName: null // Could be enhanced later
-        };
-      }
-    }
-    store.set('modUsageHistory', modUsageHistory);
 
     console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
     return {
@@ -1935,108 +1871,6 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
   }
 });
 
-// Query server for mod list - DATABASE FIRST, then A2S fallback
-ipcMain.handle('query-server-mods', async (event, { serverAddress, mods }) => {
-  try {
-    console.log(`[IPC] query-server-mods requested for ${serverAddress} with ${mods.length} mods`);
-    
-    // Step 1: Enrich from database (50K mods) FIRST
-    const modsNeedingEnrichment = mods.filter(mod => !mod.workshopId || mod.workshopId === '');
-    const modsWithIds = mods.filter(mod => mod.workshopId && mod.workshopId !== '');
-    
-    console.log(`[Enrichment] ${modsWithIds.length} mods already have IDs, enriching ${modsNeedingEnrichment.length} from database...`);
-    
-    let enrichedMods = [...modsWithIds]; // Start with mods that already have IDs
-    let dbEnrichedCount = 0;
-    
-    if (modsNeedingEnrichment.length > 0) {
-      try {
-        const modNames = modsNeedingEnrichment.map(m => m.name);
-        const response = await fetch(`${BACKEND_URL}/api/mods/enrich`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ modNames })
-        });
-        
-        if (response.ok) {
-          const { matches } = await response.json();
-          
-          // Merge database matches with original mods
-          for (const mod of modsNeedingEnrichment) {
-            const match = matches[mod.name];
-            if (match && match.confidence >= 0.75) { // Only accept high-confidence matches
-              enrichedMods.push({
-                ...mod,
-                workshopId: match.workshopId,
-                name: match.title // Use canonical title from database
-              });
-              dbEnrichedCount++;
-              console.log(`[Enrichment] ✓ "${mod.name}" → ${match.workshopId} (${match.matchType}, ${(match.confidence * 100).toFixed(0)}%)`);
-            } else {
-              // Keep mod without workshop ID for A2S fallback
-              enrichedMods.push(mod);
-            }
-          }
-          
-          console.log(`[Enrichment] ✓ Database enriched ${dbEnrichedCount}/${modsNeedingEnrichment.length} mods`);
-        } else {
-          console.warn(`[Enrichment] Database enrichment failed (${response.status}), will try A2S`);
-          enrichedMods.push(...modsNeedingEnrichment);
-        }
-      } catch (dbError) {
-        console.warn(`[Enrichment] Database enrichment error:`, dbError.message);
-        enrichedMods.push(...modsNeedingEnrichment);
-      }
-    }
-    
-    // Step 2: Try A2S for remaining mods without IDs (NON-BLOCKING)
-    const stillNeedingIds = enrichedMods.filter(mod => !mod.workshopId || mod.workshopId === '');
-    
-    if (stillNeedingIds.length > 0) {
-      console.log(`[Enrichment] ${stillNeedingIds.length} mods still need IDs, trying A2S (non-blocking)...`);
-      
-      try {
-        const a2sResult = await queryServerMods(serverAddress);
-        
-        if (a2sResult.success && a2sResult.mods.length > 0) {
-          console.log(`[Enrichment] ✓ A2S found ${a2sResult.mods.length} workshop IDs`);
-          
-          // Merge A2S results
-          const a2sMap = new Map(a2sResult.mods.map(m => [m.steamWorkshopId, m]));
-          enrichedMods = enrichedMods.map(mod => {
-            if (!mod.workshopId) {
-              // Try to match by name or just use first available A2S mod
-              const a2sMatch = a2sResult.mods[0]; // Simplified matching
-              if (a2sMatch) {
-                return { ...mod, workshopId: String(a2sMatch.steamWorkshopId) };
-              }
-            }
-            return mod;
-          });
-        } else {
-          console.warn(`[Enrichment] ⚠ A2S returned no mods: ${a2sResult.error || 'server may not expose mod data'}`);
-        }
-      } catch (a2sError) {
-        console.warn(`[Enrichment] ⚠ A2S failed (non-blocking): ${a2sError.message}`);
-        // DON'T throw - A2S failures are non-blocking now
-      }
-    }
-    
-    const finalCount = enrichedMods.filter(m => m.workshopId).length;
-    console.log(`[Enrichment] Final: ${finalCount}/${mods.length} mods have workshop IDs`);
-    
-    return {
-      success: true,
-      mods: enrichedMods,
-      enrichedByDatabase: dbEnrichedCount,
-      totalEnriched: finalCount
-    };
-  } catch (error) {
-    console.error(`[IPC] query-server-mods error:`, error);
-    return { success: false, mods: [], error: error.message };
-  }
-});
-
 // Handle protocol deep links (auth and join)
 async function handleProtocolUrl(url) {
   // If main window isn't ready yet, buffer the URL and process it later
@@ -2156,39 +1990,30 @@ async function handleProtocolUrl(url) {
   } else if (url.startsWith('gamehub://join')) {
     // Handle join server request from web browser
     const urlObj = new URL(url);
-    const encodedData = urlObj.searchParams.get('data');
+    const serverAddress = urlObj.searchParams.get('server');
+    const modsParam = urlObj.searchParams.get('mods');
+    const serverName = urlObj.searchParams.get('name') || serverAddress;
     
-    if (encodedData) {
-      try {
-        // Decode and parse JSON payload
-        const joinData = JSON.parse(decodeURIComponent(encodedData));
-        
-        console.log('[Deep Link] ========== JOIN SERVER REQUEST ==========');
-        console.log('[Deep Link] Server:', joinData.name);
-        console.log('[Deep Link] Address:', joinData.address);
-        console.log('[Deep Link] Map:', joinData.map);
-        console.log('[Deep Link] Mods count:', joinData.mods?.length || 0);
-        if (joinData.mods && joinData.mods.length > 0) {
-          console.log('[Deep Link] Mods payload:', joinData.mods.map(m => ({
-            name: m.name,
-            workshopId: m.workshopId,
-            size: m.size,
-            required: m.required
-          })));
-        }
-        console.log('[Deep Link] ===============================================');
-        
-        // Bring window to front
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-        
-        // Send via IPC to ensure reliable delivery (buffers until renderer ready)
-        mainWindow.webContents.send('join-server-request', joinData);
-      } catch (error) {
-        console.error('[Deep Link] Failed to parse join data:', error);
-      }
-    } else {
-      console.error('[Deep Link] No join data provided');
+    if (serverAddress) {
+      // Bring window to front
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      
+      // Parse mods (comma-separated Workshop IDs), filter out invalid IDs
+      const modIds = modsParam ? modsParam.split(',').filter(id => id.trim() && !isNaN(parseInt(id))) : [];
+      const requiredMods = modIds.map(id => ({
+        name: `Workshop Item ${id}`,
+        steamWorkshopId: parseInt(id)
+      }));
+      
+      console.log('[Deep Link] Join server request:', { serverAddress, serverName, requiredMods });
+      
+      // Send join request to renderer
+      mainWindow.webContents.send('deep-link-join', {
+        serverAddress,
+        serverName: decodeURIComponent(serverName),
+        requiredMods
+      });
     }
   }
 }
