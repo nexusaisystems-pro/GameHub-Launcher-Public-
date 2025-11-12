@@ -511,18 +511,21 @@ async function queryServerMods(serverAddress) {
     }
     
     console.log(`[A2S Query] ✓ Received ${result.ruleCount} rules from server`);
+    console.log(`[A2S Query] Available rules:`, result.rules.map(r => r.name).join(', '));
     
     // Extract workshop IDs from server rules
     // DayZ servers expose mods in the modIds rule as comma-separated workshop IDs
     const modIdsRule = result.rules.find(r => r.name === 'modIds' || r.name === 'modid');
     
     if (!modIdsRule || !modIdsRule.value) {
-      console.log('[A2S Query] Server has no mods or modIds rule not found');
+      console.log('[A2S Query] ⚠ Server has no mods or modIds rule not found');
+      console.log('[A2S Query] This server may not expose mod information via A2S protocol');
       return { success: true, mods: [] };
     }
     
     const workshopIds = modIdsRule.value.split(',').filter(id => id && id.trim());
-    console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs:`, workshopIds.slice(0, 10));
+    console.log(`[A2S Query] ✓ Found ${workshopIds.length} workshop IDs from modIds rule`);
+    console.log(`[A2S Query] Workshop IDs:`, workshopIds);
     
     // Create initial mod list with generic names
     const mods = workshopIds.map(id => ({
@@ -2077,7 +2080,20 @@ async function handleProtocolUrl(url) {
         // Decode and parse JSON payload
         const joinData = JSON.parse(decodeURIComponent(encodedData));
         
-        console.log('[Deep Link] Join server request:', joinData);
+        console.log('[Deep Link] ========== JOIN SERVER REQUEST ==========');
+        console.log('[Deep Link] Server:', joinData.name);
+        console.log('[Deep Link] Address:', joinData.address);
+        console.log('[Deep Link] Map:', joinData.map);
+        console.log('[Deep Link] Mods count:', joinData.mods?.length || 0);
+        if (joinData.mods && joinData.mods.length > 0) {
+          console.log('[Deep Link] Mods payload:', joinData.mods.map(m => ({
+            name: m.name,
+            workshopId: m.workshopId,
+            size: m.size,
+            required: m.required
+          })));
+        }
+        console.log('[Deep Link] ===============================================');
         
         // Bring window to front
         if (mainWindow.isMinimized()) mainWindow.restore();
