@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Get subscribed mods with Steam Workshop details
   getSubscribedMods: () => ipcRenderer.invoke('get-subscribed-mods'),
   
+  // Get installed mods with enriched metadata (size, last used, usage stats)
+  getModsWithMetadata: () => ipcRenderer.invoke('get-mods-with-metadata'),
+  
+  // Get unused mods (not required by any favorited or recent servers)
+  getUnusedMods: () => ipcRenderer.invoke('get-unused-mods'),
+  
   // Refresh single mod with latest Steam Workshop data
   refreshSingleMod: (data) => ipcRenderer.invoke('refresh-single-mod', data),
   
@@ -25,6 +31,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // Unsubscribe from mod
   unsubscribeFromMod: (data) => ipcRenderer.invoke('unsubscribe-from-mod', data),
+  
+  // Bulk unsubscribe from multiple mods
+  unsubscribeFromModsBulk: (data) => ipcRenderer.invoke('unsubscribe-from-mods-bulk', data),
   
   // Open mod in Steam Workshop
   openModInWorkshop: (data) => ipcRenderer.invoke('open-mod-in-workshop', data),
