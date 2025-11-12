@@ -39,6 +39,13 @@ const BACKEND_URL = process.env.NODE_ENV === 'development'
   ? 'http://localhost:5000'
   : 'https://gamehublauncher.com';
 
+// Cache for installed mods scan (avoid disk I/O on every join)
+let installedModsCache = {
+  mods: null,
+  timestamp: null,
+  CACHE_TTL_MS: 5 * 60 * 1000 // 5 minutes
+};
+
 // Protocol registration will happen in app.whenReady() for Windows compatibility
 
 let mainWindow;
@@ -1871,6 +1878,140 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
   }
 });
 
+// Handle join server request with A2S query and mod comparison
+async function handleJoinServerRequest(url) {
+  console.log('[Join Request] ========== STARTING JOIN SERVER ==========');
+  
+  try {
+    // Parse URL params
+    const urlObj = new URL(url);
+    const serverAddress = urlObj.searchParams.get('server');
+    const modsParam = urlObj.searchParams.get('mods');
+    const serverName = urlObj.searchParams.get('name') || serverAddress;
+    
+    if (!serverAddress) {
+      console.error('[Join Request] No server address provided in URL');
+      mainWindow.webContents.send('deep-link-join-error', {
+        error: 'No server address provided'
+      });
+      return;
+    }
+    
+    console.log('[Join Request] Server:', serverAddress);
+    console.log('[Join Request] Name:', serverName);
+    
+    // Bring window to front
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    
+    // STEP 1: Query A2S for fresh mod list (authoritative source)
+    console.log('[Join Request] Querying server via A2S for mod list...');
+    const a2sResult = await queryServerMods(serverAddress);
+    
+    let requiredMods = [];
+    let a2sSuccess = false;
+    let fallbackUsed = false;
+    
+    if (a2sResult.success && a2sResult.mods.length > 0) {
+      console.log(`[Join Request] ✓ A2S query successful: ${a2sResult.mods.length} mods`);
+      requiredMods = a2sResult.mods;
+      a2sSuccess = true;
+    } else {
+      console.warn('[Join Request] A2S query failed or returned no mods, falling back to URL params');
+      
+      // Fallback to URL mods if A2S fails
+      const modIds = modsParam ? modsParam.split(',').filter(id => id.trim() && !isNaN(parseInt(id))) : [];
+      requiredMods = modIds.map(id => ({
+        name: `Workshop Item ${id}`,
+        steamWorkshopId: parseInt(id)
+      }));
+      
+      fallbackUsed = true;
+      console.log(`[Join Request] Using ${requiredMods.length} mods from URL params`);
+    }
+    
+    // STEP 2: Scan installed mods (with caching)
+    console.log('[Join Request] Scanning installed mods...');
+    const steamPath = store.get('steamPath') || detectSteamPath();
+    
+    if (!steamPath) {
+      console.error('[Join Request] Steam path not configured');
+      mainWindow.webContents.send('deep-link-join-error', {
+        error: 'Steam path not configured. Please configure Steam in settings.'
+      });
+      return;
+    }
+    
+    // Check cache first (5 minute TTL)
+    const now = Date.now();
+    let installedMods = [];
+    
+    if (installedModsCache.mods && installedModsCache.timestamp && 
+        (now - installedModsCache.timestamp) < installedModsCache.CACHE_TTL_MS) {
+      console.log('[Join Request] Using cached mod scan');
+      installedMods = installedModsCache.mods;
+    } else {
+      console.log('[Join Request] Running fresh mod scan (cache expired or empty)');
+      installedMods = scanInstalledMods(steamPath);
+      
+      // Update cache
+      installedModsCache.mods = installedMods;
+      installedModsCache.timestamp = now;
+    }
+    
+    console.log(`[Join Request] Found ${installedMods.length} installed mods`);
+    
+    // STEP 3: Compare and find missing mods (simple ID-based set difference)
+    const installedIdSet = new Set(installedMods.map(m => m.workshopId));
+    const missingMods = requiredMods.filter(mod => {
+      const id = mod.steamWorkshopId?.toString();
+      return id && !installedIdSet.has(id);
+    });
+    
+    console.log(`[Join Request] Missing ${missingMods.length} mods`);
+    if (missingMods.length > 0) {
+      console.log('[Join Request] Missing mods:', missingMods.map(m => `${m.name} (${m.steamWorkshopId})`));
+    }
+    
+    // STEP 4: Send enriched payload to renderer
+    const payload = {
+      serverAddress,
+      serverName: decodeURIComponent(serverName),
+      a2sSuccess,
+      fallbackUsed,
+      requiredMods,
+      installedMods: installedMods.map(m => ({
+        workshopId: m.workshopId,
+        name: m.name,
+        path: m.path,
+        size: m.size
+      })),
+      missingMods
+    };
+    
+    console.log('[Join Request] Sending payload to renderer:', {
+      serverAddress: payload.serverAddress,
+      serverName: payload.serverName,
+      a2sSuccess: payload.a2sSuccess,
+      fallbackUsed: payload.fallbackUsed,
+      requiredModsCount: payload.requiredMods.length,
+      installedModsCount: payload.installedMods.length,
+      missingModsCount: payload.missingMods.length
+    });
+    
+    mainWindow.webContents.send('deep-link-join', payload);
+    console.log('[Join Request] ========== JOIN SERVER COMPLETE ==========');
+    
+  } catch (error) {
+    console.error('[Join Request] ✗ Error:', error);
+    console.error('[Join Request] Stack:', error.stack);
+    
+    mainWindow.webContents.send('deep-link-join-error', {
+      error: error.message
+    });
+  }
+}
+
 // Handle protocol deep links (auth and join)
 async function handleProtocolUrl(url) {
   // If main window isn't ready yet, buffer the URL and process it later
@@ -1988,33 +2129,8 @@ async function handleProtocolUrl(url) {
       console.error('[Launch] No token provided in deep link');
     }
   } else if (url.startsWith('gamehub://join')) {
-    // Handle join server request from web browser
-    const urlObj = new URL(url);
-    const serverAddress = urlObj.searchParams.get('server');
-    const modsParam = urlObj.searchParams.get('mods');
-    const serverName = urlObj.searchParams.get('name') || serverAddress;
-    
-    if (serverAddress) {
-      // Bring window to front
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-      
-      // Parse mods (comma-separated Workshop IDs), filter out invalid IDs
-      const modIds = modsParam ? modsParam.split(',').filter(id => id.trim() && !isNaN(parseInt(id))) : [];
-      const requiredMods = modIds.map(id => ({
-        name: `Workshop Item ${id}`,
-        steamWorkshopId: parseInt(id)
-      }));
-      
-      console.log('[Deep Link] Join server request:', { serverAddress, serverName, requiredMods });
-      
-      // Send join request to renderer
-      mainWindow.webContents.send('deep-link-join', {
-        serverAddress,
-        serverName: decodeURIComponent(serverName),
-        requiredMods
-      });
-    }
+    // Handle join server request from web browser with A2S query and mod comparison
+    handleJoinServerRequest(url);
   }
 }
 
