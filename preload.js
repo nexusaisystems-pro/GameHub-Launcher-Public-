@@ -75,5 +75,51 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for deep link join event (from web browser)
   onDeepLinkJoin: (callback) => {
     ipcRenderer.on('deep-link-join', (event, data) => callback(data));
+  },
+  
+  // Listen for join server request (new simplified flow with buffering)
+  onJoinServerRequest: (() => {
+    let bufferedJoinData = null;
+    let listenerRegistered = false;
+    
+    // Buffer join requests that arrive before renderer is ready
+    ipcRenderer.on('join-server-request', (event, data) => {
+      bufferedJoinData = data;
+      // If no listener registered yet, just buffer it
+    });
+    
+    return (callback) => {
+      if (listenerRegistered) {
+        console.warn('[Preload] Join listener already registered, ignoring duplicate');
+        return;
+      }
+      
+      listenerRegistered = true;
+      
+      // Replay buffered data if it exists
+      if (bufferedJoinData) {
+        console.log('[Preload] Replaying buffered join request');
+        callback(bufferedJoinData);
+        bufferedJoinData = null; // Clear after replay
+      }
+      
+      // Now listen for future join requests
+      const handler = (event, data) => {
+        callback(data);
+      };
+      
+      ipcRenderer.on('join-server-request', handler);
+      
+      // Return cleanup function
+      return () => {
+        ipcRenderer.removeListener('join-server-request', handler);
+        listenerRegistered = false;
+      };
+    };
+  })(),
+  
+  // Remove listener for join server request  
+  removeJoinServerRequestListener: (callback) => {
+    ipcRenderer.removeListener('join-server-request', callback);
   }
 });

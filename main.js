@@ -1990,30 +1990,26 @@ async function handleProtocolUrl(url) {
   } else if (url.startsWith('gamehub://join')) {
     // Handle join server request from web browser
     const urlObj = new URL(url);
-    const serverAddress = urlObj.searchParams.get('server');
-    const modsParam = urlObj.searchParams.get('mods');
-    const serverName = urlObj.searchParams.get('name') || serverAddress;
+    const encodedData = urlObj.searchParams.get('data');
     
-    if (serverAddress) {
-      // Bring window to front
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-      
-      // Parse mods (comma-separated Workshop IDs), filter out invalid IDs
-      const modIds = modsParam ? modsParam.split(',').filter(id => id.trim() && !isNaN(parseInt(id))) : [];
-      const requiredMods = modIds.map(id => ({
-        name: `Workshop Item ${id}`,
-        steamWorkshopId: parseInt(id)
-      }));
-      
-      console.log('[Deep Link] Join server request:', { serverAddress, serverName, requiredMods });
-      
-      // Send join request to renderer
-      mainWindow.webContents.send('deep-link-join', {
-        serverAddress,
-        serverName: decodeURIComponent(serverName),
-        requiredMods
-      });
+    if (encodedData) {
+      try {
+        // Decode and parse JSON payload
+        const joinData = JSON.parse(decodeURIComponent(encodedData));
+        
+        console.log('[Deep Link] Join server request:', joinData);
+        
+        // Bring window to front
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        
+        // Send via IPC to ensure reliable delivery (buffers until renderer ready)
+        mainWindow.webContents.send('join-server-request', joinData);
+      } catch (error) {
+        console.error('[Deep Link] Failed to parse join data:', error);
+      }
+    } else {
+      console.error('[Deep Link] No join data provided');
     }
   }
 }
