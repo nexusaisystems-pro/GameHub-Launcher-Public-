@@ -49,34 +49,38 @@ let installedModsCache = {
 // Protocol registration will happen in app.whenReady() for Windows compatibility
 
 let mainWindow;
-let steamworks; // CRITICAL: This stores the Steamworks CLIENT object (not module)
+let steamworksModule; // CRITICAL: Store the Steamworks MODULE (for runCallbacks)
+let steamClient; // CRITICAL: Store the Steamworks CLIENT (for UGC operations)
 let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before window is ready
 let callbackServer = null; // Local HTTP server for OAuth callbacks
 let callbackServerTimeout = null; // Timeout to close server if no callback received
 
 // Initialize Steamworks if available
-// CRITICAL FIX: Must store the CLIENT object returned by init(), not the module
-// The client has the .ugc property needed for GetItemState, SubscribeItem, etc.
+// CRITICAL FIX: Must store BOTH module and client
+// - steamworksModule: Used for runCallbacks()
+// - steamClient: Used for .ugc operations (GetItemState, SubscribeItem, etc.)
 function initSteam() {
   try {
-    const steamworksModule = require('steamworks.js');
-    steamworks = steamworksModule.init(221100); // DayZ App ID - store CLIENT in global
+    steamworksModule = require('steamworks.js');
+    steamClient = steamworksModule.init(221100); // DayZ App ID
     console.log('[Steam] Initialized successfully');
-    console.log('[Steam] Client object stored:', !!steamworks);
-    console.log('[Steam] UGC API available:', !!steamworks?.ugc);
-    return steamworks;
+    console.log('[Steam] Module loaded:', !!steamworksModule);
+    console.log('[Steam] Client object stored:', !!steamClient);
+    console.log('[Steam] UGC API available:', !!steamClient?.ugc);
+    return steamClient;
   } catch (error) {
     console.error('[Steam] Not available or initialization failed:', error.message);
     console.error('[Steam] Stack:', error.stack);
-    steamworks = null; // Ensure it's null on failure
+    steamworksModule = null;
+    steamClient = null;
     return null;
   }
 }
 
 // Ensure Steamworks is initialized, retry once if needed
 function ensureSteamworks() {
-  if (steamworks && steamworks.ugc) {
-    return steamworks;
+  if (steamClient && steamClient.ugc) {
+    return steamClient;
   }
   
   console.log('[Steam] Steamworks not initialized, attempting initialization...');
@@ -1179,19 +1183,23 @@ function createWindow() {
   }
 
   // Initialize Steam
-  const steam = initSteam();
+  initSteam();
   
   // CRITICAL: Start Steamworks callback processing loop
   // Required for downloads to progress and state updates to process
-  if (steam) {
+  // FIX: Must call runCallbacks() on the MODULE, not the CLIENT
+  if (steamClient && steamworksModule && typeof steamworksModule.runCallbacks === 'function') {
     setInterval(() => {
       try {
-        steam.runCallbacks();
+        steamworksModule.runCallbacks();
       } catch (error) {
         console.error('[Steam] Callback processing error:', error);
       }
     }, 100); // Run every 100ms
     console.log('[Steam] Callback processing loop started');
+  } else {
+    console.warn('[Steam] Initialization failed - callback loop not started');
+    console.warn('[Steam] Debug: steamClient =', !!steamClient, ', steamworksModule =', !!steamworksModule, ', runCallbacks available =', typeof steamworksModule?.runCallbacks === 'function');
   }
   
   // Detect paths
