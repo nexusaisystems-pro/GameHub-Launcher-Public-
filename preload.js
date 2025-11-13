@@ -23,6 +23,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Launch server with mods
   launchServer: (data) => ipcRenderer.invoke('launch-server', data),
   
+  // Launch game (joins server with mods)
+  launchGame: (data) => ipcRenderer.invoke('launch-game', data),
+  
+  // Close desktop app
+  closeApp: () => ipcRenderer.invoke('close-app'),
+  
   // Subscribe to Steam Workshop mods
   subscribeToMods: (data) => ipcRenderer.invoke('subscribe-to-mods', data),
   

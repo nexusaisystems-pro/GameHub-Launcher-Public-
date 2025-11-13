@@ -525,6 +525,172 @@ async function queryServerMods(serverAddress) {
   }
 }
 
+// Parse server address to extract IP and port (handles IPv4, IPv6 with/without brackets)
+function parseServerAddress(serverAddress) {
+  const DEFAULT_PORT = 2302; // DayZ default port
+  
+  // Trim whitespace
+  const trimmed = serverAddress.trim();
+  
+  // Handle bracketed IPv6 addresses like [2001:db8::1]:2302 or [2001:db8::1]
+  if (trimmed.startsWith('[')) {
+    const closeBracket = trimmed.indexOf(']');
+    if (closeBracket === -1) {
+      console.warn(`[Address Parser] Invalid IPv6 format (missing ']'), using as-is: ${trimmed}`);
+      return { ip: trimmed, port: DEFAULT_PORT };
+    }
+    
+    const ip = trimmed.substring(1, closeBracket);
+    if (!ip) {
+      console.warn(`[Address Parser] Empty IPv6 address in brackets, using as-is: ${trimmed}`);
+      return { ip: trimmed, port: DEFAULT_PORT };
+    }
+    
+    // Check if there's a port after the closing bracket
+    const remainder = trimmed.substring(closeBracket + 1).trim();
+    if (!remainder) {
+      // Pure [addr] format, use default port
+      return { ip, port: DEFAULT_PORT };
+    }
+    
+    if (!remainder.startsWith(':')) {
+      console.warn(`[Address Parser] Invalid format after ']' (expected ':'), using default port: ${trimmed}`);
+      return { ip, port: DEFAULT_PORT };
+    }
+    
+    const portStr = remainder.substring(1).trim();
+    const parsedPort = portStr ? parseInt(portStr) : DEFAULT_PORT;
+    
+    // Validate port range, fall back to default with warning
+    if (isNaN(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      console.warn(`[Address Parser] Invalid port '${portStr}', falling back to ${DEFAULT_PORT}`);
+      return { ip, port: DEFAULT_PORT };
+    }
+    
+    return { ip, port: parsedPort };
+  }
+  
+  // Detect bare IPv6 (contains multiple colons, no brackets)
+  const colonCount = (trimmed.match(/:/g) || []).length;
+  if (colonCount > 1) {
+    // Bare IPv6 address like 2001:db8::1 or 2001:db8::1:2302
+    // Try to extract port from last segment if it's a valid number
+    const lastColon = trimmed.lastIndexOf(':');
+    const possiblePort = trimmed.substring(lastColon + 1);
+    const parsedPort = parseInt(possiblePort);
+    
+    // If last segment is a valid port number, extract it; otherwise treat whole string as IPv6
+    if (!isNaN(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 && possiblePort.length <= 5) {
+      const ip = trimmed.substring(0, lastColon);
+      return { ip, port: parsedPort };
+    }
+    
+    // Whole string is IPv6 address, use default port
+    return { ip: trimmed, port: DEFAULT_PORT };
+  }
+  
+  // Handle IPv4 addresses like 192.168.1.1:2302 or 192.168.1.1
+  const lastColon = trimmed.lastIndexOf(':');
+  if (lastColon === -1) {
+    // No port specified, use default
+    return { ip: trimmed, port: DEFAULT_PORT };
+  }
+  
+  const ip = trimmed.substring(0, lastColon).trim();
+  const portStr = trimmed.substring(lastColon + 1).trim();
+  const parsedPort = portStr ? parseInt(portStr) : DEFAULT_PORT;
+  
+  // Validate port range, fall back to default with warning
+  if (isNaN(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    console.warn(`[Address Parser] Invalid port '${portStr}', falling back to ${DEFAULT_PORT}`);
+    return { ip, port: DEFAULT_PORT }; // Use parsed host portion with default port
+  }
+  
+  return { ip, port: parsedPort };
+}
+
+// Query server for info using A2S protocol with timeout wrapper
+async function queryServerInfo(serverAddress) {
+  const TIMEOUT_MS = 3000; // 3 second timeout
+  
+  // Default structure returned on failure
+  const emptyInfo = {
+    name: null,
+    map: null,
+    players: null,
+    maxPlayers: null,
+    game: null,
+    version: null,
+    folder: null,
+    gameId: null,
+    queue: null, // Not available via A2S info query
+    perspective: null // Not available via A2S info query
+  };
+  
+  try {
+    console.log(`[A2S Info Query] Querying server ${serverAddress} for info...`);
+    
+    const { ip, port } = parseServerAddress(serverAddress);
+    
+    if (!port || isNaN(port)) {
+      throw new Error(`Invalid port in server address: ${serverAddress}`);
+    }
+    
+    // Wrap the query in a Promise.race with proper timeout handling
+    let timeoutId;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(new Error('A2S info query timeout'));
+      }, TIMEOUT_MS);
+    });
+    
+    const queryPromise = queryGameServerInfo({ 
+      ip, 
+      port,
+      timeout: TIMEOUT_MS
+    });
+    
+    // Race between query and timeout with proper cleanup
+    let result;
+    try {
+      result = await Promise.race([queryPromise, timeoutPromise]);
+      clearTimeout(timeoutId);
+    } catch (error) {
+      clearTimeout(timeoutId);
+      queryPromise.catch(() => {});
+      throw error;
+    }
+    
+    console.log(`[A2S Info Query] ✓ Received server info:`, {
+      name: result.name,
+      map: result.map,
+      players: `${result.players}/${result.maxPlayers}`,
+      game: result.game,
+      version: result.version
+    });
+    
+    // Normalize result - ensure all fields are present (use null for missing/undefined)
+    return { 
+      success: true, 
+      info: {
+        name: result.name ?? null,
+        map: result.map ?? null,
+        players: result.players ?? null,
+        maxPlayers: result.maxPlayers ?? null,
+        game: result.game ?? null,
+        version: result.version ?? null,
+        folder: result.folder ?? null,
+        gameId: result.gameId ?? null,
+        queue: null, // Not available via A2S info query
+        perspective: null // Not available via A2S info query
+      }
+    };
+  } catch (error) {
+    console.error(`[A2S Info Query] ✗ Failed:`, error.message);
+    return { success: false, info: emptyInfo, error: error.message };
+  }
+}
+
 // Sanitize mod name to create safe @FolderName alias
 function sanitizeModAlias(modName, workshopId) {
   // Remove special characters, keep only alphanumeric, spaces, and hyphens
@@ -2103,7 +2269,21 @@ async function handleJoinServerRequest(url) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
     
-    // STEP 1: Query A2S for fresh mod list (authoritative source)
+    // STEP 1a: Query A2S for server info (players, map, version, etc.)
+    console.log('[Join Request] Querying server via A2S for server info...');
+    const infoResult = await queryServerInfo(serverAddress);
+    
+    // Always use infoResult.info (contains structured data with nulls on failure)
+    const serverInfo = infoResult.info;
+    
+    if (infoResult.success) {
+      console.log(`[Join Request] ✓ A2S server info query successful`);
+    } else {
+      console.warn('[Join Request] A2S server info query failed:', infoResult.error);
+      console.warn('[Join Request] Using empty server info structure with null fields');
+    }
+    
+    // STEP 1b: Query A2S for fresh mod list (authoritative source)
     console.log('[Join Request] Querying server via A2S for mod list...');
     const a2sResult = await queryServerMods(serverAddress);
     
@@ -2185,7 +2365,8 @@ async function handleJoinServerRequest(url) {
         path: m.path,
         size: m.size
       })),
-      missingMods
+      missingMods,
+      serverInfo
     };
     
     console.log('[Join Request] Sending payload to renderer:', {
@@ -2195,7 +2376,8 @@ async function handleJoinServerRequest(url) {
       fallbackUsed: payload.fallbackUsed,
       requiredModsCount: payload.requiredMods.length,
       installedModsCount: payload.installedMods.length,
-      missingModsCount: payload.missingMods.length
+      missingModsCount: payload.missingMods.length,
+      hasServerInfo: !!serverInfo
     });
     
     mainWindow.webContents.send('deep-link-join', payload);
