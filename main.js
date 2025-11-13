@@ -2352,6 +2352,7 @@ async function handleJoinServerRequest(url) {
     
     console.log('[Join Request] Server:', serverAddress);
     console.log('[Join Request] Name:', serverName);
+    console.log('[Join Request] Mods param from URL:', modsParam);
     
     // Bring window to front
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -2385,16 +2386,19 @@ async function handleJoinServerRequest(url) {
       a2sSuccess = true;
     } else {
       console.warn('[Join Request] A2S query failed or returned no mods, falling back to URL params');
+      console.warn('[Join Request] modsParam value:', modsParam);
       
       // Fallback to URL mods if A2S fails
       const modIds = modsParam ? modsParam.split(',').filter(id => id.trim() && !isNaN(parseInt(id))) : [];
+      console.log('[Join Request] Parsed mod IDs from URL:', modIds);
+      
       requiredMods = modIds.map(id => ({
         name: `Workshop Item ${id}`,
         steamWorkshopId: parseInt(id)
       }));
       
       fallbackUsed = true;
-      console.log(`[Join Request] Using ${requiredMods.length} mods from URL params`);
+      console.log(`[Join Request] Using ${requiredMods.length} mods from URL params:`, JSON.stringify(requiredMods, null, 2));
     }
     
     // STEP 2: Scan installed mods (with caching)
