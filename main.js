@@ -1146,10 +1146,10 @@ function createWindow() {
 
   // In development, load from dev server
   if (process.env.NODE_ENV === 'development') {
-    mainWindow.loadURL('http://localhost:5000/#/launcher');
+    mainWindow.loadURL('http://localhost:5000/#/');
     mainWindow.webContents.openDevTools();
   } else {
-    // In production, load from built files and navigate to launcher
+    // In production, load from built files
     // __dirname resolves correctly both in dev and when packaged
     const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
     
@@ -1157,9 +1157,10 @@ function createWindow() {
     console.log('[Desktop] __dirname:', __dirname);
     console.log('[Desktop] File exists:', fs.existsSync(indexPath));
     
-    // Load the file first, then navigate to launcher route
+    // Load the file at root route (shows LaunchStatus for desktop)
     mainWindow.loadFile(indexPath).then(() => {
-      mainWindow.webContents.executeJavaScript(`window.location.hash = '#/launcher'`);
+      mainWindow.webContents.executeJavaScript(`window.location.hash = '#/'`);
+      console.log('[Desktop] Initialized at root route');
     });
   }
 
