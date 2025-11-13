@@ -2477,15 +2477,15 @@ async function handleJoinServerRequest(url) {
         
         console.log('[Join Request] Received mod details from backend:', response.length || 0, 'mods');
         
-        // Enrich missing mods with file sizes
+        // Enrich missing mods with file sizes (backend returns fileSize, not sizeBytes)
         for (let i = 0; i < missingMods.length; i++) {
           const detail = response.find(d => d.workshopId === missingMods[i].steamWorkshopId.toString());
-          if (detail && detail.sizeBytes) {
-            missingMods[i].sizeBytes = detail.sizeBytes;
+          if (detail && detail.fileSize) {
+            missingMods[i].sizeBytes = detail.fileSize; // Map fileSize to sizeBytes
             console.log(`[Join Request] ✓ ${missingMods[i].name}: ${(missingMods[i].sizeBytes / 1024 / 1024 / 1024).toFixed(2)} GB`);
           } else {
             missingMods[i].sizeBytes = 0;
-            console.warn(`[Join Request] ✗ Could not fetch size for ${missingMods[i].name}`);
+            console.warn(`[Join Request] ✗ Could not fetch size for ${missingMods[i].name} - detail:`, detail);
           }
         }
       } catch (error) {
