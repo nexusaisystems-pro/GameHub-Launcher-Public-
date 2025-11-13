@@ -646,6 +646,7 @@ async function queryServerInfo(serverAddress) {
   try {
     console.log(`[A2S Info Query] Querying server ${serverAddress} for info...`);
     
+    // Validate server address format
     const { ip, port } = parseServerAddress(serverAddress);
     
     if (!port || isNaN(port)) {
@@ -660,11 +661,8 @@ async function queryServerInfo(serverAddress) {
       }, TIMEOUT_MS);
     });
     
-    const queryPromise = queryGameServerInfo({ 
-      ip, 
-      port,
-      timeout: TIMEOUT_MS
-    });
+    // FIX: steam-server-query expects string "ip:port", not object
+    const queryPromise = queryGameServerInfo(`${ip}:${port}`, 2, TIMEOUT_MS);
     
     // Race between query and timeout with proper cleanup
     let result;
