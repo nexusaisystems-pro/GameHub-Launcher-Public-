@@ -2438,6 +2438,29 @@ async function handleJoinServerRequest(url) {
     console.log(`[Join Request] Missing ${missingMods.length} mods`);
     if (missingMods.length > 0) {
       console.log('[Join Request] Missing mods:', missingMods.map(m => `${m.name} (${m.steamWorkshopId})`));
+      
+      // Fetch file sizes for missing mods
+      console.log('[Join Request] Fetching file sizes for missing mods...');
+      try {
+        const workshopIds = missingMods.map(m => m.steamWorkshopId.toString());
+        const modDetails = await fetchWorkshopModDetails(workshopIds);
+        
+        // Enrich missing mods with file sizes
+        for (let i = 0; i < missingMods.length; i++) {
+          const detail = modDetails.find(d => d.publishedfileid === missingMods[i].steamWorkshopId.toString());
+          if (detail && detail.file_size) {
+            missingMods[i].sizeBytes = parseInt(detail.file_size);
+            console.log(`[Join Request] ✓ ${missingMods[i].name}: ${(missingMods[i].sizeBytes / 1024 / 1024 / 1024).toFixed(2)} GB`);
+          } else {
+            missingMods[i].sizeBytes = 0;
+            console.warn(`[Join Request] ✗ Could not fetch size for ${missingMods[i].name}`);
+          }
+        }
+      } catch (error) {
+        console.error('[Join Request] Failed to fetch mod file sizes:', error);
+        // Set all to 0 if fetch fails
+        missingMods.forEach(mod => mod.sizeBytes = 0);
+      }
     }
     
     // STEP 4: Send enriched payload to renderer
