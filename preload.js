@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Refresh single mod with latest Steam Workshop data
   refreshSingleMod: (data) => ipcRenderer.invoke('refresh-single-mod', data),
   
+  // Verify launch readiness (staging without launching)
+  verifyLaunchReady: (data) => ipcRenderer.invoke('verify-launch-ready', data),
+  
   // Launch server with mods
   launchServer: (data) => ipcRenderer.invoke('launch-server', data),
   

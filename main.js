@@ -1184,6 +1184,201 @@ function createWindow() {
   });
 }
 
+/**
+ * Orchestration layer for launch preparation
+ * Validates paths, checks mods, stages junctions, and optionally launches
+ * @param {string} serverAddress - Server IP:port
+ * @param {Array} requiredMods - Array of mod objects with name/workshopId
+ * @param {boolean} performLaunch - Whether to actually launch the game
+ * @returns {Promise<{canLaunch, error?, missingMods?, enrichedMods, stagingResult?, launchResult?}>}
+ */
+async function prepareLaunch(serverAddress, requiredMods, performLaunch = false) {
+  try {
+    console.log(`[PrepareLaunch] ${performLaunch ? 'Launch' : 'Verify'} request:`, { 
+      serverAddress, 
+      modCount: requiredMods?.length || 0 
+    });
+    
+    // Step 1: Validate Steam path
+    const steamPath = store.get('steamPath');
+    if (!steamPath || !fs.existsSync(steamPath)) {
+      return {
+        canLaunch: false,
+        error: steamPath 
+          ? `Steam path not found: ${steamPath}. Please verify Steam is installed.`
+          : 'Steam installation not found. Please configure Steam path in settings.'
+      };
+    }
+    
+    // Step 2: Query A2S if no workshop IDs (desktop can bypass Replit UDP restrictions)
+    let modsToCheck = requiredMods || [];
+    const hasWorkshopIds = modsToCheck.length > 0 && 
+      modsToCheck.some(mod => mod.steamWorkshopId || mod.workshopId);
+    
+    if (!hasWorkshopIds && modsToCheck.length > 0) {
+      console.log('[PrepareLaunch] No workshop IDs, querying server via A2S...');
+      
+      try {
+        const a2sResult = await Promise.race([
+          queryServerMods(serverAddress),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('A2S timeout')), 3000)
+          )
+        ]);
+        
+        if (a2sResult.success && a2sResult.mods.length > 0) {
+          console.log(`[PrepareLaunch] ✓ A2S query succeeded! Found ${a2sResult.mods.length} mods`);
+          modsToCheck = a2sResult.mods;
+        }
+      } catch (error) {
+        console.warn(`[PrepareLaunch] A2S query failed: ${error.message}`);
+      }
+    }
+    
+    // Step 3: Scan installed mods
+    const installedMods = scanInstalledMods(steamPath);
+    console.log(`[PrepareLaunch] Found ${installedMods.length} installed mods`);
+    
+    // Step 4: Check for missing mods
+    const hasWorkshopIdsNow = modsToCheck.length > 0 && 
+      modsToCheck.some(mod => mod.steamWorkshopId || mod.workshopId);
+    
+    if (hasWorkshopIdsNow) {
+      const installedIds = installedMods.map(m => String(m.workshopId));
+      const missing = modsToCheck.filter(mod => {
+        const workshopId = String(mod.steamWorkshopId || mod.workshopId || '');
+        return workshopId && !installedIds.includes(workshopId);
+      });
+      
+      if (missing.length > 0) {
+        console.log(`[PrepareLaunch] ✗ Missing ${missing.length} mods`);
+        return {
+          canLaunch: false,
+          missingMods: missing,
+          enrichedMods: modsToCheck
+        };
+      }
+    } else if (modsToCheck.length > 0) {
+      // Fuzzy name matching fallback (similarity-based)
+      const SIMILARITY_THRESHOLD = 0.8;
+      const calculateSimilarity = (modName, searchTerm) => {
+        const normalizedMod = modName.toLowerCase();
+        const normalizedSearch = searchTerm.toLowerCase();
+        if (normalizedMod === normalizedSearch) return 1.0;
+        if (normalizedMod.startsWith(normalizedSearch)) return 0.9;
+        const modWords = normalizedMod.split(/[\s\-_]+/);
+        if (modWords.some(word => word === normalizedSearch)) return 0.8;
+        if (normalizedSearch.length >= 4 && normalizedMod.includes(normalizedSearch)) return 0.7;
+        return 0.0;
+      };
+      
+      const unverifiable = modsToCheck.filter(mod => {
+        const bestScore = Math.max(...installedMods.map(installed => 
+          calculateSimilarity(installed.name, mod.name)
+        ), 0);
+        return bestScore < SIMILARITY_THRESHOLD;
+      });
+      
+      if (unverifiable.length > 0) {
+        const modsList = unverifiable.map(m => `  • ${m.name}`).join('\n');
+        return {
+          canLaunch: false,
+          error: `Cannot verify ${unverifiable.length} mod(s):\n\n${modsList}\n\nPlease install manually from Steam Workshop.`,
+          missingMods: [],
+          unverifiableMods: unverifiable,
+          enrichedMods: modsToCheck
+        };
+      }
+    }
+    
+    console.log('[PrepareLaunch] ✓ All mods verified');
+    
+    // Step 5: Enrich mods with workshop IDs via name matching
+    const enrichedMods = modsToCheck.map(reqMod => {
+      const workshopId = (reqMod.steamWorkshopId || reqMod.workshopId || '').toString();
+      if (workshopId) return reqMod;
+      
+      if (reqMod.name) {
+        const matched = matchModByName(reqMod.name, installedMods);
+        if (matched) {
+          return {
+            ...reqMod,
+            workshopId: matched.workshopId,
+            steamWorkshopId: matched.workshopId
+          };
+        }
+      }
+      return reqMod;
+    });
+    
+    // Step 6: Stage mods (create junctions)
+    const dayzPath = store.get('dayzPath');
+    if (!dayzPath || !fs.existsSync(dayzPath)) {
+      return {
+        canLaunch: false,
+        error: dayzPath
+          ? `DayZ path not found: ${dayzPath}. Please verify DayZ is installed.`
+          : 'DayZ path not configured. Please configure in settings.',
+        enrichedMods
+      };
+    }
+    
+    const stagingResult = await prepareModStaging(steamPath, dayzPath, enrichedMods);
+    
+    if (!stagingResult.success) {
+      const failureDetails = stagingResult.failures
+        .map(f => `  • ${f.mod}: ${f.error}`)
+        .join('\n');
+      
+      return {
+        canLaunch: false,
+        error: `Failed to stage ${stagingResult.failures.length} mods:\n${failureDetails}\n\nPlease ensure:\n1. Mods installed via Steam Workshop\n2. Write permissions to DayZ directory\n3. Antivirus not blocking junction creation`,
+        enrichedMods,
+        stagingResult
+      };
+    }
+    
+    console.log(`[PrepareLaunch] ✓ Staged ${stagingResult.stagedMods.length}/${enrichedMods.length} mods`);
+    
+    // Step 7: If performLaunch is true, actually launch the game
+    if (performLaunch) {
+      console.log('[PrepareLaunch] Launching game...');
+      const launchResult = await launchDayZ(serverAddress, enrichedMods);
+      
+      if (!launchResult.success) {
+        return {
+          canLaunch: false,
+          error: launchResult.error,
+          enrichedMods,
+          stagingResult,
+          launchResult
+        };
+      }
+      
+      return {
+        canLaunch: true,
+        enrichedMods,
+        stagingResult,
+        launchResult
+      };
+    }
+    
+    // Verification mode - return staging results without launching
+    return {
+      canLaunch: true,
+      enrichedMods,
+      stagingResult
+    };
+    
+  } catch (error) {
+    console.error('[PrepareLaunch] Unexpected error:', error);
+    return {
+      canLaunch: false,
+      error: error.message || 'Unexpected error during launch preparation'
+    };
+  }
+}
+
 // IPC Handlers
 // CRITICAL: Get or generate sessionId for backend sync
 // This ensures desktop and web use the same sessionId
@@ -1213,213 +1408,21 @@ ipcMain.handle('get-installed-mods', async () => {
   return scanInstalledMods(steamPath);
 });
 
+ipcMain.handle('verify-launch-ready', async (event, { serverAddress, requiredMods }) => {
+  console.log('[Verify] Received verification request');
+  const result = await prepareLaunch(serverAddress, requiredMods, false);
+  console.log('[Verify] Verification result:', { canLaunch: result.canLaunch, hasError: !!result.error });
+  return result;
+});
+
 ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) => {
-  try {
-    console.log('[Launch] Received launch request:', { 
-      serverAddress, 
-      modCount: requiredMods?.length || 0,
-      modsSample: requiredMods?.slice(0, 3)
-    });
-    
-    // Validate Steam path
-    const steamPath = store.get('steamPath');
-    if (!steamPath) {
-      console.error('[Launch] Steam path not configured');
-      return {
-        canLaunch: false,
-        error: 'Steam installation not found. Please configure Steam path in settings.'
-      };
-    }
-
-    if (!fs.existsSync(steamPath)) {
-      console.error('[Launch] Steam path does not exist:', steamPath);
-      return {
-        canLaunch: false,
-        error: `Steam path not found: ${steamPath}. Please verify Steam is installed.`
-      };
-    }
-
-    console.log('[Launch] Steam path validated:', steamPath);
-    
-    // Check if we have workshop IDs in the requiredMods
-    const hasWorkshopIds = requiredMods && requiredMods.length > 0 && 
-      requiredMods.some(mod => mod.steamWorkshopId || mod.workshopId);
-    
-    let modsToCheck = requiredMods || [];
-    
-    // DZSA Launcher approach: ALWAYS query server via A2S if we don't have complete mod data
-    // This works on desktop (local UDP access) even though it fails on Replit backend
-    if (!hasWorkshopIds) {
-      console.log('[Launch] No complete mod data from backend, querying server directly via A2S...');
-      
-      try {
-        // Add timeout wrapper to ensure it doesn't block forever
-        const AGGRESSIVE_TIMEOUT = 3000; // 3 seconds max
-        const a2sWithTimeout = Promise.race([
-          queryServerMods(serverAddress),
-          new Promise((_, reject) => 
-            setTimeout(() => reject(new Error('A2S timeout - proceeding with fallback')), AGGRESSIVE_TIMEOUT)
-          )
-        ]);
-        
-        const a2sResult = await a2sWithTimeout;
-        
-        if (a2sResult.success && a2sResult.mods.length > 0) {
-          console.log(`[Launch] ✓ A2S query succeeded! Found ${a2sResult.mods.length} mods with workshop IDs`);
-          modsToCheck = a2sResult.mods;
-        } else {
-          console.warn(`[Launch] ✗ A2S query returned no mods: ${a2sResult.error || 'server may be vanilla or unreachable'}`);
-          // If we got mods from backend (even without IDs), keep them for name matching
-          modsToCheck = requiredMods || [];
-        }
-      } catch (timeoutError) {
-        console.warn(`[Launch] ⏱ A2S query timed out: ${timeoutError.message}`);
-        console.log(`[Launch] → Fallback: Using backend data (if any) or treating as vanilla`);
-        modsToCheck = requiredMods || [];
-      }
-    } else {
-      console.log(`[Launch] Using ${modsToCheck.length} mods with workshop IDs from backend`);
-    }
-
-    // Scan installed mods for presence check
-    const installedMods = scanInstalledMods(steamPath);
-    console.log(`[Launch] Found ${installedMods.length} installed mods`);
-    
-    // Check if we now have workshop IDs (either from original data or A2S query)
-    const hasWorkshopIdsNow = modsToCheck && modsToCheck.length > 0 && 
-      modsToCheck.some(mod => mod.steamWorkshopId || mod.workshopId);
-    
-    // Check for missing mods (only if we have workshop IDs)
-    if (hasWorkshopIdsNow) {
-      // Normalize installed IDs to strings for comparison
-      const installedIds = installedMods.map(m => String(m.workshopId));
-      console.log('[Launch] Checking mods against installed:', {
-        requiredCount: modsToCheck.length,
-        installedCount: installedIds.length,
-        requiredSample: modsToCheck.slice(0, 3).map(m => ({
-          name: m.name,
-          workshopId: m.workshopId || m.steamWorkshopId,
-          type: typeof (m.workshopId || m.steamWorkshopId)
-        })),
-        installedSample: installedIds.slice(0, 3)
-      });
-      
-      const missing = modsToCheck.filter(mod => {
-        // Normalize to string for consistent comparison
-        const workshopId = String(mod.steamWorkshopId || mod.workshopId || '');
-        const isInstalled = workshopId && installedIds.includes(workshopId);
-        if (!isInstalled && workshopId) {
-          console.log(`[Launch] Missing mod: ${mod.name} (ID: ${workshopId}, type: ${typeof (mod.workshopId || mod.steamWorkshopId)})`);
-        }
-        return workshopId && !isInstalled;
-      });
-
-      if (missing.length > 0) {
-        console.log(`[Launch] ✗ Missing ${missing.length} mods:`, missing.map(m => ({
-          name: m.name,
-          workshopId: m.workshopId || m.steamWorkshopId
-        })));
-        return {
-          canLaunch: false,
-          missingMods: missing
-        };
-      }
-      console.log('[Launch] ✓ All mods with IDs are installed');
-    } else if (modsToCheck.length > 0) {
-      // CRITICAL FIX: When no workshop IDs available, use similarity-based matching
-      console.log('[Launch] ⚠ No workshop IDs available, using similarity-based name matching...');
-      
-      const SIMILARITY_THRESHOLD = 0.8; // Minimum score to consider a match (0.8 = word-level exact match or better)
-      
-      // Helper function to calculate similarity score (adapted from server/mod-matcher.ts)
-      const calculateSimilarity = (modName, searchTerm) => {
-        const normalizedMod = modName.toLowerCase();
-        const normalizedSearch = searchTerm.toLowerCase();
-        
-        // Exact match
-        if (normalizedMod === normalizedSearch) return 1.0;
-        
-        // Starts with search term
-        if (normalizedMod.startsWith(normalizedSearch)) return 0.9;
-        
-        // Word-level exact match (e.g., "building" === "building" in "Base Building")
-        const modWords = normalizedMod.split(/[\s\-_]+/);
-        if (modWords.some(word => word === normalizedSearch)) return 0.8;
-        
-        // Contains search term (but only if search term is substantial - at least 4 chars)
-        if (normalizedSearch.length >= 4 && normalizedMod.includes(normalizedSearch)) return 0.7;
-        
-        // Word starts with search term
-        if (modWords.some(word => word.startsWith(normalizedSearch))) return 0.6;
-        
-        return 0.0;
-      };
-      
-      const missing = modsToCheck.filter(mod => {
-        const requiredName = mod.name;
-        
-        // Find best match among installed mods
-        let bestScore = 0;
-        let bestMatch = null;
-        
-        for (const installedMod of installedMods) {
-          const score = calculateSimilarity(installedMod.name, requiredName);
-          if (score > bestScore) {
-            bestScore = score;
-            bestMatch = installedMod.name;
-          }
-        }
-        
-        const isMatched = bestScore >= SIMILARITY_THRESHOLD;
-        
-        if (!isMatched) {
-          console.log(`[Launch] Cannot match mod: "${requiredName}" (best match: "${bestMatch || 'none'}", score: ${bestScore.toFixed(2)})`);
-        } else {
-          console.log(`[Launch] ✓ Matched "${requiredName}" → "${bestMatch}" (score: ${bestScore.toFixed(2)})`);
-        }
-        
-        return !isMatched;
-      });
-      
-      if (missing.length > 0) {
-        console.log(`[Launch] ✗ Cannot verify ${missing.length} mods (no workshop IDs, similarity matching failed)`);
-        console.log('[Launch] → Mods without workshop IDs cannot be auto-downloaded');
-        
-        // CRITICAL FIX: Don't return mods without workshop IDs in missingMods
-        // The download UI expects all mods to have valid steamWorkshopId
-        // Instead, show a warning but don't offer download for these mods
-        const modsList = missing.map(m => `  • ${m.name}`).join('\n');
-        const errorMessage = `Cannot verify ${missing.length} mod(s). These mods don't have workshop IDs and couldn't be matched by name:\n\n${modsList}\n\nPlease install these mods manually from Steam Workshop before launching.`;
-        
-        return {
-          canLaunch: false,
-          missingMods: [], // Don't return mods without IDs - they can't be downloaded
-          error: errorMessage,
-          unverifiableMods: missing // Track them separately for logging
-        };
-      }
-      
-      console.log('[Launch] ✓ All mods matched by name (similarity-based matching)');
-    }
-
-    console.log('[Launch] ========== STARTING GAME LAUNCH ==========');
-    console.log('[Launch] Server:', serverAddress);
-    console.log('[Launch] Mods to load:', modsToCheck.length);
-
-    // All mods installed, launch (await the promise)
-    console.log('[Launch] Calling launchDayZ function...');
-    const launchResult = await launchDayZ(serverAddress, modsToCheck);
-    console.log('[Launch] launchDayZ returned:', launchResult);
-    
-    if (!launchResult.success) {
-      console.error('[Launch] ✗ Launch failed:', launchResult.error);
-      return {
-        canLaunch: false,
-        error: launchResult.error
-      };
-    }
-    
-    // Save to recent
+  console.log('[Launch] Received launch request:', { serverAddress, modCount: requiredMods?.length || 0 });
+  
+  // Call prepareLaunch with performLaunch=true
+  const result = await prepareLaunch(serverAddress, requiredMods, true);
+  
+  // On successful launch, save to recent servers and record mod usage
+  if (result.canLaunch && result.launchResult?.success) {
     console.log('[Launch] Saving to recent servers...');
     const latestJoined = store.get('latestJoined', []);
     const [ip, port] = serverAddress.split(':');
@@ -1427,23 +1430,17 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
       joined: new Date().toISOString(),
       endpoint: { ip, port: parseInt(port) }
     });
-    store.set('latestJoined', latestJoined.slice(0, 50)); // Keep last 50
-
+    store.set('latestJoined', latestJoined.slice(0, 50));
+    
     // Record mod usage metadata for mods management
-    recordModUsageMetadata(serverAddress, modsToCheck);
-
+    recordModUsageMetadata(serverAddress, result.enrichedMods);
     console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
-    return {
-      canLaunch: true,
-      missingMods: []
-    };
-  } catch (error) {
-    console.error('[Launch] Error:', error);
-    return {
-      canLaunch: false,
-      error: error.message || 'Unknown error during launch'
-    };
+  } else {
+    console.log('[Launch] ✗ Launch failed or blocked:', result.error || 'Missing mods');
   }
+  
+  // Return prepareLaunch result verbatim for consistent renderer payload
+  return result;
 });
 
 ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
