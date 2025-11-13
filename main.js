@@ -1436,6 +1436,12 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
     
     // Record mod usage metadata for mods management
     recordModUsageMetadata(serverAddress, result.enrichedMods);
+    
+    // Sync to browser's recent list (non-blocking, uses session cookie)
+    syncRecentServerToBrowser(serverAddress).catch(err => {
+      console.warn('[Launch] Failed to sync recent server to browser:', err.message);
+    });
+    
     console.log('[Launch] ========== LAUNCH SUCCESSFUL ==========');
   } else {
     console.log('[Launch] ✗ Launch failed or blocked:', result.error || 'Missing mods');
@@ -2074,6 +2080,72 @@ function recordModUsageMetadata(serverAddress, mods) {
   } catch (error) {
     console.error('[ModUsage] Failed to record mod usage:', error);
   }
+}
+
+async function syncRecentServerToBrowser(serverAddress) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const { net, session } = require('electron');
+      
+      // Verify session cookie exists before attempting sync
+      const cookieUrl = BACKEND_URL.startsWith('https') ? BACKEND_URL : 'http://localhost:5000';
+      
+      // Check for both cookie names (connect.sid for dev, __Host-connect.sid for production)
+      let cookies = await session.defaultSession.cookies.get({ url: cookieUrl, name: 'connect.sid' });
+      if (cookies.length === 0) {
+        cookies = await session.defaultSession.cookies.get({ url: cookieUrl, name: '__Host-connect.sid' });
+      }
+      
+      if (cookies.length === 0) {
+        console.log('[BrowserSync] Skipping sync - user not authenticated (no session cookie found)');
+        return resolve(); // Skip silently if not authenticated
+      }
+      
+      console.log('[BrowserSync] Found session cookie, proceeding with sync');
+      
+      console.log(`[BrowserSync] Syncing recent server to browser: ${serverAddress}`);
+      
+      const postData = JSON.stringify({ serverAddress });
+      const request = net.request({
+        method: 'POST',
+        url: `${BACKEND_URL}/api/preferences/add-recent`,
+        useSessionCookies: true
+      });
+      
+      request.setHeader('Content-Type', 'application/json');
+      
+      request.on('response', (response) => {
+        let data = '';
+        response.on('data', (chunk) => {
+          data += chunk.toString();
+        });
+        
+        response.on('end', () => {
+          if (response.statusCode === 200) {
+            console.log('[BrowserSync] ✓ Recent server synced to browser');
+            resolve();
+          } else if (response.statusCode === 401) {
+            console.log('[BrowserSync] Authentication expired, skipping sync');
+            resolve(); // Don't fail the launch if auth expired
+          } else {
+            console.warn(`[BrowserSync] ✗ Failed with status ${response.statusCode}: ${data}`);
+            reject(new Error(`HTTP ${response.statusCode}`));
+          }
+        });
+      });
+      
+      request.on('error', (err) => {
+        console.error('[BrowserSync] Request error:', err);
+        reject(err);
+      });
+      
+      request.write(postData);
+      request.end();
+    } catch (error) {
+      console.error('[BrowserSync] Setup error:', error);
+      reject(error);
+    }
+  });
 }
 
 // MODS MANAGEMENT IPC HANDLERS
