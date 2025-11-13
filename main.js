@@ -73,6 +73,22 @@ function initSteam() {
   }
 }
 
+// Ensure Steamworks is initialized, retry once if needed
+function ensureSteamworks() {
+  if (steamworks && steamworks.ugc) {
+    return steamworks;
+  }
+  
+  console.log('[Steam] Steamworks not initialized, attempting initialization...');
+  const client = initSteam();
+  
+  if (!client || !client.ugc) {
+    throw new Error('Steamworks initialization failed. Make sure Steam is running and you own DayZ.');
+  }
+  
+  return client;
+}
+
 // Detect Steam installation path
 function detectSteamPath() {
   const commonPaths = [
@@ -1453,20 +1469,18 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
 });
 
 ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
-  if (!steamworks) {
-    return { success: false, error: 'Steam not available' };
-  }
-
   try {
+    const steam = ensureSteamworks();
+    
     const results = [];
     for (const modId of modIds) {
       try {
         const numericId = parseInt(modId);
-        steamworks.ugc.SubscribeItem(numericId);
+        steam.ugc.SubscribeItem(numericId);
         
         // Try to download immediately with high priority
         try {
-          steamworks.ugc.DownloadItem(numericId, true);
+          steam.ugc.DownloadItem(numericId, true);
         } catch (downloadError) {
           console.warn('[Steam] Download trigger failed for mod', modId, ':', downloadError.message);
         }
@@ -1488,17 +1502,15 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
 
 // Get download progress for multiple mods
 ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
-  if (!steamworks) {
-    return { success: false, error: 'Steam not available' };
-  }
-
   try {
+    const steam = ensureSteamworks();
+    
     const progress = {};
     
     for (const modId of modIds) {
       try {
         const numericId = parseInt(modId);
-        const itemState = steamworks.ugc.GetItemState(numericId);
+        const itemState = steam.ugc.GetItemState(numericId);
         
         // Item state flags (bitwise)
         const k_EItemStateNone = 0;
@@ -1592,12 +1604,9 @@ ipcMain.handle('refresh-single-mod', async (event, { workshopId }) => {
 });
 
 ipcMain.handle('unsubscribe-from-mod', async (event, { workshopId }) => {
-  if (!steamworks) {
-    return { success: false, error: 'Steam not available' };
-  }
-
   try {
-    steamworks.ugc.UnsubscribeItem(parseInt(workshopId));
+    const steam = ensureSteamworks();
+    steam.ugc.UnsubscribeItem(parseInt(workshopId));
     console.log('[Steam] Unsubscribed from mod:', workshopId);
     return { success: true };
   } catch (error) {
@@ -1842,12 +1851,10 @@ ipcMain.handle('logout', async () => {
 // Steam IPC handlers for auto-login
 ipcMain.handle('get-steam-id', async () => {
   try {
-    if (!steamworks) {
-      return { success: false, error: 'Steam not initialized' };
-    }
+    const steam = ensureSteamworks();
     
-    const steamId = steamworks.localplayer.getSteamId();
-    const steamName = steamworks.localplayer.getName();
+    const steamId = steam.localplayer.getSteamId();
+    const steamName = steam.localplayer.getName();
     
     console.log('[Steam] Retrieved Steam ID:', steamId.steamId64, 'Name:', steamName);
     
@@ -1930,12 +1937,10 @@ ipcMain.handle('validate-session', async () => {
 
 ipcMain.handle('link-steam-account', async () => {
   try {
-    if (!steamworks) {
-      return { success: false, error: 'Steam not initialized' };
-    }
+    const steam = ensureSteamworks();
     
     const { net } = require('electron');
-    const steamId = steamworks.localplayer.getSteamId();
+    const steamId = steam.localplayer.getSteamId();
     
     console.log('[Steam Link] Linking Steam ID to account:', steamId.steamId64);
     
@@ -1977,7 +1982,7 @@ ipcMain.handle('link-steam-account', async () => {
       
       request.write(JSON.stringify({ 
         steamId: steamId.steamId64,
-        steamName: steamworks.localplayer.getName()
+        steamName: steam.localplayer.getName()
       }));
       request.end();
     });
@@ -2265,11 +2270,9 @@ ipcMain.handle('get-unused-mods', async () => {
 
 // Bulk unsubscribe from multiple mods
 ipcMain.handle('unsubscribe-from-mods-bulk', async (event, { workshopIds, deleteFiles = false }) => {
-  if (!steamworks) {
-    return { success: false, error: 'Steam not available', results: [] };
-  }
-
   try {
+    const steam = ensureSteamworks();
+    
     console.log(`[Mods] Bulk unsubscribing from ${workshopIds.length} mods...`);
     const results = [];
     const steamPath = store.get('steamPath');
@@ -2277,7 +2280,7 @@ ipcMain.handle('unsubscribe-from-mods-bulk', async (event, { workshopIds, delete
     for (const workshopId of workshopIds) {
       try {
         // Unsubscribe via Steamworks
-        steamworks.ugc.UnsubscribeItem(parseInt(workshopId));
+        steam.ugc.UnsubscribeItem(parseInt(workshopId));
         console.log(`[Mods] ✓ Unsubscribed: ${workshopId}`);
         
         // Optionally delete local files
