@@ -1215,7 +1215,7 @@ function createWindow() {
       isDesktop: true,
       steamPath,
       dayzPath,
-      steamAvailable: !!steam
+      steamAvailable: !!steamClient
     });
   });
 }
