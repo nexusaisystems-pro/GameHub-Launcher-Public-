@@ -1206,7 +1206,8 @@ async function prepareLaunch(serverAddress, requiredMods, performLaunch = false)
         canLaunch: false,
         error: steamPath 
           ? `Steam path not found: ${steamPath}. Please verify Steam is installed.`
-          : 'Steam installation not found. Please configure Steam path in settings.'
+          : 'Steam installation not found. Please configure Steam path in settings.',
+        enrichedMods: requiredMods || []
       };
     }
     
@@ -1374,7 +1375,8 @@ async function prepareLaunch(serverAddress, requiredMods, performLaunch = false)
     console.error('[PrepareLaunch] Unexpected error:', error);
     return {
       canLaunch: false,
-      error: error.message || 'Unexpected error during launch preparation'
+      error: error.message || 'Unexpected error during launch preparation',
+      enrichedMods: requiredMods || []
     };
   }
 }
