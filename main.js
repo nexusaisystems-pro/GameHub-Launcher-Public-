@@ -2439,17 +2439,49 @@ async function handleJoinServerRequest(url) {
     if (missingMods.length > 0) {
       console.log('[Join Request] Missing mods:', missingMods.map(m => `${m.name} (${m.steamWorkshopId})`));
       
-      // Fetch file sizes for missing mods
-      console.log('[Join Request] Fetching file sizes for missing mods...');
+      // Fetch file sizes for missing mods from backend API
+      console.log('[Join Request] Fetching file sizes for missing mods from backend...');
       try {
         const workshopIds = missingMods.map(m => m.steamWorkshopId.toString());
-        const modDetails = await fetchWorkshopModDetails(workshopIds);
+        
+        // Use backend API endpoint instead of direct Steam API call
+        const { net } = require('electron');
+        const request = net.request({
+          method: 'POST',
+          url: `${BACKEND_URL}/api/workshop/mods`
+        });
+        
+        request.setHeader('Content-Type', 'application/json');
+        
+        const response = await new Promise((resolve, reject) => {
+          let data = '';
+          
+          request.on('response', (res) => {
+            res.on('data', (chunk) => {
+              data += chunk.toString();
+            });
+            
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(data));
+              } catch (error) {
+                reject(error);
+              }
+            });
+          });
+          
+          request.on('error', reject);
+          request.write(JSON.stringify({ workshopIds }));
+          request.end();
+        });
+        
+        console.log('[Join Request] Received mod details from backend:', response.length || 0, 'mods');
         
         // Enrich missing mods with file sizes
         for (let i = 0; i < missingMods.length; i++) {
-          const detail = modDetails.find(d => d.publishedfileid === missingMods[i].steamWorkshopId.toString());
-          if (detail && detail.file_size) {
-            missingMods[i].sizeBytes = parseInt(detail.file_size);
+          const detail = response.find(d => d.workshopId === missingMods[i].steamWorkshopId.toString());
+          if (detail && detail.sizeBytes) {
+            missingMods[i].sizeBytes = detail.sizeBytes;
             console.log(`[Join Request] ✓ ${missingMods[i].name}: ${(missingMods[i].sizeBytes / 1024 / 1024 / 1024).toFixed(2)} GB`);
           } else {
             missingMods[i].sizeBytes = 0;
@@ -2457,7 +2489,7 @@ async function handleJoinServerRequest(url) {
           }
         }
       } catch (error) {
-        console.error('[Join Request] Failed to fetch mod file sizes:', error);
+        console.error('[Join Request] Failed to fetch mod file sizes from backend:', error);
         // Set all to 0 if fetch fails
         missingMods.forEach(mod => mod.sizeBytes = 0);
       }
