@@ -1183,6 +1183,19 @@ function createWindow() {
   // Initialize Steam
   const steam = initSteam();
   
+  // CRITICAL: Start Steamworks callback processing loop
+  // Required for downloads to progress and state updates to process
+  if (steam) {
+    setInterval(() => {
+      try {
+        steam.runCallbacks();
+      } catch (error) {
+        console.error('[Steam] Callback processing error:', error);
+      }
+    }, 100); // Run every 100ms
+    console.log('[Steam] Callback processing loop started');
+  }
+  
   // Detect paths
   const steamPath = detectSteamPath();
   const dayzPath = detectDayZPath(steamPath);
