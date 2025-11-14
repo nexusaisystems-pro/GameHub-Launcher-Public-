@@ -469,8 +469,8 @@ function matchModByName(serverModName, installedMods) {
 
 // Query server for mod list using A2S protocol with timeout wrapper
 async function queryServerMods(serverAddress) {
-  const TIMEOUT_MS = 3000; // 3 second timeout per attempt
-  const RETRY_ATTEMPTS = 2; // Library handles retries internally
+  const TIMEOUT_MS = 5000; // 5 second timeout per attempt (increased from 3s)
+  const RETRY_ATTEMPTS = 3; // 3 retry attempts (increased from 2)
   
   try {
     console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
@@ -631,7 +631,7 @@ function parseServerAddress(serverAddress) {
 
 // Query server for info using A2S protocol with timeout wrapper
 async function queryServerInfo(serverAddress) {
-  const TIMEOUT_MS = 3000; // 3 second timeout
+  const TIMEOUT_MS = 5000; // 5 second timeout (increased from 3s)
   
   // Default structure returned on failure
   const emptyInfo = {
@@ -666,7 +666,7 @@ async function queryServerInfo(serverAddress) {
     });
     
     // FIX: steam-server-query expects string "ip:port", not object
-    const queryPromise = queryGameServerInfo(`${ip}:${port}`, 2, TIMEOUT_MS);
+    const queryPromise = queryGameServerInfo(`${ip}:${port}`, 3, TIMEOUT_MS);
     
     // Race between query and timeout with proper cleanup
     let result;
