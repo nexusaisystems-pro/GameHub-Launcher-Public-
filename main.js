@@ -483,6 +483,7 @@ async function queryServerMods(serverAddress) {
       }, TIMEOUT_MS);
     });
     
+    // Use library's built-in retry mechanism with increased overall timeout
     const queryPromise = queryGameServerRules(serverAddress, RETRY_ATTEMPTS, TIMEOUT_MS);
     
     // Race between query and timeout with proper cleanup
