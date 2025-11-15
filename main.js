@@ -68,16 +68,32 @@ function initSteam() {
     if (app.isPackaged) {
       // Production: Load from extracted resources
       // extraResources extracts to: resources/steamworks.js/
-      // We need to require the package's entry point (index.js)
-      const steamworksPackagePath = path.join(process.resourcesPath, 'steamworks.js');
-      console.log('[Steam] Loading from extracted resources:', steamworksPackagePath);
+      const steamworksDir = path.join(process.resourcesPath, 'steamworks.js');
+      console.log('[Steam] Loading from extracted resources:', steamworksDir);
       
-      // Use require.resolve with paths to properly load the package
-      const steamworksEntryPath = require.resolve('steamworks.js', { 
-        paths: [process.resourcesPath] 
-      });
-      console.log('[Steam] Resolved entry path:', steamworksEntryPath);
-      steamworksModule = require(steamworksEntryPath);
+      // Check if the extracted folder exists
+      if (!fs.existsSync(steamworksDir)) {
+        throw new Error(`Steamworks directory not found at: ${steamworksDir}. Check electron-builder.yml extraResources configuration.`);
+      }
+      
+      // Read package.json to get the correct entry file
+      const pkgPath = path.join(steamworksDir, 'package.json');
+      if (!fs.existsSync(pkgPath)) {
+        throw new Error(`Steamworks package.json not found at: ${pkgPath}. Extraction may be incomplete.`);
+      }
+      
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const entryFile = path.join(steamworksDir, pkg.main || 'index.js');
+      
+      console.log('[Steam] Package entry file:', entryFile);
+      
+      // Check if entry file exists
+      if (!fs.existsSync(entryFile)) {
+        throw new Error(`Steamworks entry file not found at: ${entryFile}`);
+      }
+      
+      // Require the absolute path to the entry file
+      steamworksModule = require(entryFile);
     } else {
       // Development: Load from node_modules
       console.log('[Steam] Loading from node_modules (dev mode)');
