@@ -49,53 +49,62 @@ let installedModsCache = {
 // Protocol registration will happen in app.whenReady() for Windows compatibility
 
 let mainWindow;
-let steamworksModule; // CRITICAL: Store the Steamworks MODULE (for runCallbacks)
-let steamClient; // CRITICAL: Store the Steamworks CLIENT (for UGC operations)
+let steam; // Steamworks FFI SDK instance
+let steamCallbackInterval; // Interval for polling Steam callbacks
 let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before window is ready
 let callbackServer = null; // Local HTTP server for OAuth callbacks
 let callbackServerTimeout = null; // Timeout to close server if no callback received
 
-// Initialize Steamworks if available (simplified approach matching proven working examples)
+// Initialize Steamworks using steamworks-ffi-node (FFI-based, Electron 38 compatible)
 function initSteam() {
   try {
-    console.log('[Steam] Initializing Steamworks...');
+    console.log('[Steam] Initializing Steamworks FFI...');
     
-    // Simple require - electron-builder handles packaging automatically
-    steamworksModule = require('steamworks.js');
-    steamClient = steamworksModule.init(221100); // DayZ App ID
-    
-    // Verify native bindings loaded correctly
-    const ugcAvailable = !!steamClient?.ugc;
-    const runCallbacksAvailable = typeof steamworksModule?.runCallbacks === 'function';
-    
-    console.log('[Steam] Initialized successfully');
-    console.log('[Steam] Username:', steamClient.localplayer?.getName());
-    console.log('[Steam] UGC API available:', ugcAvailable);
-    console.log('[Steam] runCallbacks available:', runCallbacksAvailable);
-    
-    if (!ugcAvailable || !runCallbacksAvailable) {
-      console.error('[Steam] CRITICAL: Native bindings not loaded! Downloads will not work.');
+    // Clear existing callback interval if reinitializing
+    if (steamCallbackInterval) {
+      clearInterval(steamCallbackInterval);
+      steamCallbackInterval = null;
     }
     
-    return steamClient;
+    const SteamworksSDK = require('steamworks-ffi-node').default;
+    steam = new SteamworksSDK();
+    
+    const initialized = steam.init({ appId: 221100 }); // DayZ App ID
+    
+    if (!initialized) {
+      console.error('[Steam] Failed to initialize - Steam not running or DayZ not owned');
+      steam = null;
+      return null;
+    }
+    
+    // Start callback polling (required for async operations like downloads)
+    steamCallbackInterval = setInterval(() => {
+      if (steam) {
+        steam.runCallbacks();
+      }
+    }, 100); // Poll every 100ms for responsive download progress
+    
+    console.log('[Steam] Initialized successfully');
+    console.log('[Steam] Workshop API available:', !!steam.workshop);
+    
+    return steam;
   } catch (error) {
     console.error('[Steam] Not available or initialization failed:', error.message);
-    steamworksModule = null;
-    steamClient = null;
+    steam = null;
     return null;
   }
 }
 
 // Ensure Steamworks is initialized, retry once if needed
 function ensureSteamworks() {
-  if (steamClient && steamClient.ugc) {
-    return steamClient;
+  if (steam && steam.workshop) {
+    return steam;
   }
   
   console.log('[Steam] Steamworks not initialized, attempting initialization...');
   const client = initSteam();
   
-  if (!client || !client.ugc) {
+  if (!client || !client.workshop) {
     throw new Error('Steamworks initialization failed. Make sure Steam is running and you own DayZ.');
   }
   
@@ -1202,27 +1211,10 @@ function createWindow() {
     console.log('[Steam] Starting asynchronous initialization...');
     initSteam();
     
-    // CRITICAL: Start Steamworks callback processing loop only after init
-    // Required for downloads to progress and state updates to process
-    // FIX: Must call runCallbacks() on the MODULE, not the CLIENT
-    if (steamClient && steamworksModule && typeof steamworksModule.runCallbacks === 'function') {
-      setInterval(() => {
-        try {
-          steamworksModule.runCallbacks();
-        } catch (error) {
-          console.error('[Steam] Callback processing error:', error);
-        }
-      }, 100); // Run every 100ms
-      console.log('[Steam] Callback processing loop started');
-    } else {
-      console.warn('[Steam] Initialization failed - callback loop not started');
-      console.warn('[Steam] Debug: steamClient =', !!steamClient, ', steamworksModule =', !!steamworksModule, ', runCallbacks available =', typeof steamworksModule?.runCallbacks === 'function');
-    }
-    
     // Send updated steam availability after async init
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('steam-initialized', {
-        steamAvailable: !!steamClient
+        steamAvailable: !!steam
       });
     }
   });
@@ -1236,7 +1228,7 @@ function createWindow() {
       isDesktop: true,
       steamPath,
       dayzPath,
-      steamAvailable: !!steamClient
+      steamAvailable: !!steam
     });
   });
 }
@@ -1515,12 +1507,12 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
     const results = [];
     for (const modId of modIds) {
       try {
-        const numericId = parseInt(modId);
-        steam.ugc.SubscribeItem(numericId);
+        const fileId = BigInt(modId);
+        await steam.workshop.subscribeItem(fileId);
         
         // Try to download immediately with high priority
         try {
-          steam.ugc.DownloadItem(numericId, true);
+          steam.workshop.downloadItem(fileId, true);
         } catch (downloadError) {
           console.warn('[Steam] Download trigger failed for mod', modId, ':', downloadError.message);
         }
@@ -1549,10 +1541,10 @@ ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
     
     for (const modId of modIds) {
       try {
-        const numericId = parseInt(modId);
-        const itemState = steam.ugc.GetItemState(numericId);
+        const fileId = BigInt(modId);
+        const itemState = steam.workshop.getItemState(fileId);
         
-        // Item state flags (bitwise)
+        // Item state flags (bitwise) - imported from steamworks-ffi-node types
         const k_EItemStateNone = 0;
         const k_EItemStateSubscribed = 1;
         const k_EItemStateLegacyItem = 2;
@@ -1572,12 +1564,12 @@ ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
         // Get download progress if downloading
         if (isDownloading || needsUpdate) {
           try {
-            const info = steamworks.ugc.GetItemDownloadInfo(numericId);
+            const info = steam.workshop.getItemDownloadInfo(fileId);
             if (info) {
               downloadInfo = {
-                bytesDownloaded: info.bytesDownloaded || 0,
-                bytesTotal: info.bytesTotal || 0,
-                progress: info.bytesTotal > 0 ? (info.bytesDownloaded / info.bytesTotal) * 100 : 0
+                bytesDownloaded: Number(info.bytesDownloaded) || 0,
+                bytesTotal: Number(info.bytesTotal) || 0,
+                progress: info.percentComplete || 0
               };
             }
           } catch (err) {
@@ -1589,10 +1581,10 @@ ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
         let installInfo = null;
         if (isInstalled) {
           try {
-            const info = steamworks.ugc.GetItemInstallInfo(numericId);
+            const info = steam.workshop.getItemInstallInfo(fileId);
             if (info) {
               installInfo = {
-                sizeOnDisk: info.sizeOnDisk || 0,
+                sizeOnDisk: Number(info.sizeOnDisk) || 0,
                 folder: info.folder || '',
                 timestamp: info.timestamp || 0
               };
@@ -1646,7 +1638,7 @@ ipcMain.handle('refresh-single-mod', async (event, { workshopId }) => {
 ipcMain.handle('unsubscribe-from-mod', async (event, { workshopId }) => {
   try {
     const steam = ensureSteamworks();
-    steam.ugc.UnsubscribeItem(parseInt(workshopId));
+    await steam.workshop.unsubscribeItem(BigInt(workshopId));
     console.log('[Steam] Unsubscribed from mod:', workshopId);
     return { success: true };
   } catch (error) {
@@ -2320,7 +2312,7 @@ ipcMain.handle('unsubscribe-from-mods-bulk', async (event, { workshopIds, delete
     for (const workshopId of workshopIds) {
       try {
         // Unsubscribe via Steamworks
-        steam.ugc.UnsubscribeItem(parseInt(workshopId));
+        await steam.workshop.unsubscribeItem(BigInt(workshopId));
         console.log(`[Mods] ✓ Unsubscribed: ${workshopId}`);
         
         // Optionally delete local files
@@ -3083,5 +3075,23 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
+  }
+});
+
+// Cleanup on quit
+app.on('before-quit', () => {
+  // Stop Steam callback polling
+  if (steamCallbackInterval) {
+    clearInterval(steamCallbackInterval);
+    steamCallbackInterval = null;
+  }
+  
+  // Shutdown Steam SDK
+  if (steam) {
+    try {
+      steam.shutdown();
+    } catch (error) {
+      console.error('[Steam] Shutdown error:', error);
+    }
   }
 });
