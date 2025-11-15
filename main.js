@@ -66,6 +66,30 @@ function initSteam() {
       steamCallbackInterval = null;
     }
     
+    // FIX: Create steam_appid.txt in app directory to avoid EPERM errors
+    // Steamworks SDK requires this file in the working directory
+    // Packaged Electron apps have cwd = System32, which requires admin permissions
+    const appPath = app.getAppPath();
+    const steamAppIdPath = path.join(appPath, 'steam_appid.txt');
+    
+    try {
+      fs.writeFileSync(steamAppIdPath, '221100'); // DayZ App ID
+      console.log('[Steam] Created steam_appid.txt at:', steamAppIdPath);
+    } catch (writeError) {
+      console.warn('[Steam] Failed to write steam_appid.txt:', writeError.message);
+      // Try user data directory as fallback
+      const userDataPath = app.getPath('userData');
+      const fallbackPath = path.join(userDataPath, 'steam_appid.txt');
+      try {
+        fs.writeFileSync(fallbackPath, '221100');
+        console.log('[Steam] Created steam_appid.txt at fallback location:', fallbackPath);
+        // Change working directory to user data
+        process.chdir(userDataPath);
+      } catch (fallbackError) {
+        console.error('[Steam] Failed to create steam_appid.txt at any location:', fallbackError.message);
+      }
+    }
+    
     const SteamworksSDK = require('steamworks-ffi-node').default;
     steam = new SteamworksSDK();
     
