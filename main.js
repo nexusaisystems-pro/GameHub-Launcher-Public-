@@ -59,14 +59,44 @@ let callbackServerTimeout = null; // Timeout to close server if no callback rece
 // CRITICAL FIX: Must store BOTH module and client
 // - steamworksModule: Used for runCallbacks()
 // - steamClient: Used for .ugc operations (GetItemState, SubscribeItem, etc.)
+// 
+// PACKAGING FIX: In production, Steamworks is extracted to resources folder
+// via extraResources in electron-builder.yml to avoid native module issues
 function initSteam() {
   try {
-    steamworksModule = require('steamworks.js');
+    // Determine correct path for steamworks module
+    let steamworksPath;
+    if (app.isPackaged) {
+      // Production: Load from extracted resources
+      steamworksPath = path.join(process.resourcesPath, 'steamworks.js');
+      console.log('[Steam] Loading from extracted resources:', steamworksPath);
+    } else {
+      // Development: Load from node_modules
+      steamworksPath = 'steamworks.js';
+      console.log('[Steam] Loading from node_modules (dev mode)');
+    }
+    
+    steamworksModule = require(steamworksPath);
     steamClient = steamworksModule.init(221100); // DayZ App ID
+    
+    // Critical sanity checks - verify native bindings loaded correctly
+    const ugcAvailable = !!steamClient?.ugc;
+    const runCallbacksAvailable = typeof steamworksModule?.runCallbacks === 'function';
+    
     console.log('[Steam] Initialized successfully');
     console.log('[Steam] Module loaded:', !!steamworksModule);
     console.log('[Steam] Client object stored:', !!steamClient);
-    console.log('[Steam] UGC API available:', !!steamClient?.ugc);
+    console.log('[Steam] UGC API available:', ugcAvailable);
+    console.log('[Steam] runCallbacks available:', runCallbacksAvailable);
+    
+    // Fatal error if native bindings missing - indicates packaging issue
+    if (!ugcAvailable || !runCallbacksAvailable) {
+      console.error('[Steam] CRITICAL: Native bindings not loaded! Falling back to JavaScript stub.');
+      console.error('[Steam] This usually means the native .node file or steam_api64.dll is missing.');
+      console.error('[Steam] Downloads and mod operations will NOT work.');
+      // Don't null out - let app continue but with limited functionality
+    }
+    
     return steamClient;
   } catch (error) {
     console.error('[Steam] Not available or initialization failed:', error.message);
