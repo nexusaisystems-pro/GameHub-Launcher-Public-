@@ -1183,29 +1183,40 @@ function createWindow() {
     });
   }
 
-  // Initialize Steam
-  initSteam();
-  
-  // CRITICAL: Start Steamworks callback processing loop
-  // Required for downloads to progress and state updates to process
-  // FIX: Must call runCallbacks() on the MODULE, not the CLIENT
-  if (steamClient && steamworksModule && typeof steamworksModule.runCallbacks === 'function') {
-    setInterval(() => {
-      try {
-        steamworksModule.runCallbacks();
-      } catch (error) {
-        console.error('[Steam] Callback processing error:', error);
-      }
-    }, 100); // Run every 100ms
-    console.log('[Steam] Callback processing loop started');
-  } else {
-    console.warn('[Steam] Initialization failed - callback loop not started');
-    console.warn('[Steam] Debug: steamClient =', !!steamClient, ', steamworksModule =', !!steamworksModule, ', runCallbacks available =', typeof steamworksModule?.runCallbacks === 'function');
-  }
-  
-  // Detect paths
+  // Detect paths immediately (these are fast and won't block)
   const steamPath = detectSteamPath();
   const dayzPath = detectDayZPath(steamPath);
+  
+  // Initialize Steam asynchronously to avoid blocking the main thread
+  // This prevents the app from freezing during startup if Steam is slow to respond
+  setImmediate(() => {
+    console.log('[Steam] Starting asynchronous initialization...');
+    initSteam();
+    
+    // CRITICAL: Start Steamworks callback processing loop only after init
+    // Required for downloads to progress and state updates to process
+    // FIX: Must call runCallbacks() on the MODULE, not the CLIENT
+    if (steamClient && steamworksModule && typeof steamworksModule.runCallbacks === 'function') {
+      setInterval(() => {
+        try {
+          steamworksModule.runCallbacks();
+        } catch (error) {
+          console.error('[Steam] Callback processing error:', error);
+        }
+      }, 100); // Run every 100ms
+      console.log('[Steam] Callback processing loop started');
+    } else {
+      console.warn('[Steam] Initialization failed - callback loop not started');
+      console.warn('[Steam] Debug: steamClient =', !!steamClient, ', steamworksModule =', !!steamworksModule, ', runCallbacks available =', typeof steamworksModule?.runCallbacks === 'function');
+    }
+    
+    // Send updated steam availability after async init
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('steam-initialized', {
+        steamAvailable: !!steamClient
+      });
+    }
+  });
 
   console.log('[Desktop] Steam path:', steamPath);
   console.log('[Desktop] DayZ path:', dayzPath);

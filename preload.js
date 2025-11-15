@@ -85,6 +85,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('desktop-ready', (event, data) => callback(data));
   },
   
+  // Listen for Steam async initialization completion
+  onSteamInitialized: (callback) => {
+    ipcRenderer.on('steam-initialized', (event, data) => callback(data));
+  },
+  
   // Listen for auth success event
   onAuthSuccess: (callback) => {
     ipcRenderer.on('auth-success', (event, data) => callback(data));
