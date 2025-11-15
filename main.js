@@ -55,74 +55,31 @@ let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before wi
 let callbackServer = null; // Local HTTP server for OAuth callbacks
 let callbackServerTimeout = null; // Timeout to close server if no callback received
 
-// Initialize Steamworks if available
-// CRITICAL FIX: Must store BOTH module and client
-// - steamworksModule: Used for runCallbacks()
-// - steamClient: Used for .ugc operations (GetItemState, SubscribeItem, etc.)
-// 
-// PACKAGING FIX: In production, Steamworks is extracted to resources folder
-// via extraResources in electron-builder.yml to avoid native module issues
+// Initialize Steamworks if available (simplified approach matching proven working examples)
 function initSteam() {
   try {
-    // Determine correct path for steamworks module
-    if (app.isPackaged) {
-      // Production: Load from extracted resources
-      // extraResources extracts to: resources/steamworks.js/
-      const steamworksDir = path.join(process.resourcesPath, 'steamworks.js');
-      console.log('[Steam] Loading from extracted resources:', steamworksDir);
-      
-      // Check if the extracted folder exists
-      if (!fs.existsSync(steamworksDir)) {
-        throw new Error(`Steamworks directory not found at: ${steamworksDir}. Check electron-builder.yml extraResources configuration.`);
-      }
-      
-      // Read package.json to get the correct entry file
-      const pkgPath = path.join(steamworksDir, 'package.json');
-      if (!fs.existsSync(pkgPath)) {
-        throw new Error(`Steamworks package.json not found at: ${pkgPath}. Extraction may be incomplete.`);
-      }
-      
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      const entryFile = path.join(steamworksDir, pkg.main || 'index.js');
-      
-      console.log('[Steam] Package entry file:', entryFile);
-      
-      // Check if entry file exists
-      if (!fs.existsSync(entryFile)) {
-        throw new Error(`Steamworks entry file not found at: ${entryFile}`);
-      }
-      
-      // Require the absolute path to the entry file
-      steamworksModule = require(entryFile);
-    } else {
-      // Development: Load from node_modules
-      console.log('[Steam] Loading from node_modules (dev mode)');
-      steamworksModule = require('steamworks.js');
-    }
+    console.log('[Steam] Initializing Steamworks...');
+    
+    // Simple require - electron-builder handles packaging automatically
+    steamworksModule = require('steamworks.js');
     steamClient = steamworksModule.init(221100); // DayZ App ID
     
-    // Critical sanity checks - verify native bindings loaded correctly
+    // Verify native bindings loaded correctly
     const ugcAvailable = !!steamClient?.ugc;
     const runCallbacksAvailable = typeof steamworksModule?.runCallbacks === 'function';
     
     console.log('[Steam] Initialized successfully');
-    console.log('[Steam] Module loaded:', !!steamworksModule);
-    console.log('[Steam] Client object stored:', !!steamClient);
+    console.log('[Steam] Username:', steamClient.localplayer?.getName());
     console.log('[Steam] UGC API available:', ugcAvailable);
     console.log('[Steam] runCallbacks available:', runCallbacksAvailable);
     
-    // Fatal error if native bindings missing - indicates packaging issue
     if (!ugcAvailable || !runCallbacksAvailable) {
-      console.error('[Steam] CRITICAL: Native bindings not loaded! Falling back to JavaScript stub.');
-      console.error('[Steam] This usually means the native .node file or steam_api64.dll is missing.');
-      console.error('[Steam] Downloads and mod operations will NOT work.');
-      // Don't null out - let app continue but with limited functionality
+      console.error('[Steam] CRITICAL: Native bindings not loaded! Downloads will not work.');
     }
     
     return steamClient;
   } catch (error) {
     console.error('[Steam] Not available or initialization failed:', error.message);
-    console.error('[Steam] Stack:', error.stack);
     steamworksModule = null;
     steamClient = null;
     return null;
