@@ -65,18 +65,24 @@ let callbackServerTimeout = null; // Timeout to close server if no callback rece
 function initSteam() {
   try {
     // Determine correct path for steamworks module
-    let steamworksPath;
     if (app.isPackaged) {
       // Production: Load from extracted resources
-      steamworksPath = path.join(process.resourcesPath, 'steamworks.js');
-      console.log('[Steam] Loading from extracted resources:', steamworksPath);
+      // extraResources extracts to: resources/steamworks.js/
+      // We need to require the package's entry point (index.js)
+      const steamworksPackagePath = path.join(process.resourcesPath, 'steamworks.js');
+      console.log('[Steam] Loading from extracted resources:', steamworksPackagePath);
+      
+      // Use require.resolve with paths to properly load the package
+      const steamworksEntryPath = require.resolve('steamworks.js', { 
+        paths: [process.resourcesPath] 
+      });
+      console.log('[Steam] Resolved entry path:', steamworksEntryPath);
+      steamworksModule = require(steamworksEntryPath);
     } else {
       // Development: Load from node_modules
-      steamworksPath = 'steamworks.js';
       console.log('[Steam] Loading from node_modules (dev mode)');
+      steamworksModule = require('steamworks.js');
     }
-    
-    steamworksModule = require(steamworksPath);
     steamClient = steamworksModule.init(221100); // DayZ App ID
     
     // Critical sanity checks - verify native bindings loaded correctly
