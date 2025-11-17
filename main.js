@@ -942,6 +942,97 @@ async function createModJunction(targetPath, junctionPath) {
   });
 }
 
+// Copy mod bikey files to DayZ Keys folder for server verification
+async function copyModBikeys(requiredMods, libraries, dayzPath) {
+  const result = {
+    copied: 0,
+    modsWithBikeys: 0,
+    errors: []
+  };
+  
+  // Ensure DayZ Keys folder exists
+  const dayzKeysPath = path.join(dayzPath, 'Keys');
+  if (!fs.existsSync(dayzKeysPath)) {
+    try {
+      fs.mkdirSync(dayzKeysPath, { recursive: true });
+      console.log(`[Bikey] Created DayZ Keys directory: ${dayzKeysPath}`);
+    } catch (error) {
+      result.errors.push(`Failed to create Keys directory: ${error.message}`);
+      return result;
+    }
+  }
+  
+  // Process each required mod
+  for (const mod of requiredMods) {
+    const workshopId = (mod.steamWorkshopId || mod.workshopId || '').toString();
+    
+    if (!workshopId) {
+      continue;
+    }
+    
+    // Find mod's workshop folder in Steam libraries
+    let workshopPath = null;
+    for (const library of libraries) {
+      const testPath = path.join(library, 'steamapps', 'workshop', 'content', '221100', workshopId);
+      if (fs.existsSync(testPath)) {
+        workshopPath = testPath;
+        break;
+      }
+    }
+    
+    if (!workshopPath) {
+      continue; // Mod not found, skip
+    }
+    
+    // Check if mod has a Keys folder
+    const modKeysPath = path.join(workshopPath, 'Keys');
+    if (!fs.existsSync(modKeysPath)) {
+      continue; // No Keys folder, skip
+    }
+    
+    try {
+      // Read all files in mod's Keys folder
+      const keyFiles = fs.readdirSync(modKeysPath);
+      const bikeyFiles = keyFiles.filter(f => f.toLowerCase().endsWith('.bikey'));
+      
+      if (bikeyFiles.length === 0) {
+        continue; // No bikey files, skip
+      }
+      
+      // Copy each bikey file
+      let modBikeysCopied = 0;
+      for (const bikeyFile of bikeyFiles) {
+        const sourcePath = path.join(modKeysPath, bikeyFile);
+        const destPath = path.join(dayzKeysPath, bikeyFile);
+        
+        try {
+          // Only copy if file doesn't exist or is different
+          if (!fs.existsSync(destPath) || 
+              fs.statSync(sourcePath).size !== fs.statSync(destPath).size) {
+            fs.copyFileSync(sourcePath, destPath);
+            modBikeysCopied++;
+            console.log(`[Bikey] ✓ Copied: ${bikeyFile} from mod ${workshopId}`);
+          } else {
+            console.log(`[Bikey] ⊙ Skipped (already exists): ${bikeyFile}`);
+          }
+        } catch (copyError) {
+          result.errors.push(`Failed to copy ${bikeyFile} from mod ${workshopId}: ${copyError.message}`);
+        }
+      }
+      
+      if (modBikeysCopied > 0) {
+        result.copied += modBikeysCopied;
+        result.modsWithBikeys++;
+      }
+      
+    } catch (error) {
+      result.errors.push(`Failed to process bikeys for mod ${workshopId}: ${error.message}`);
+    }
+  }
+  
+  return result;
+}
+
 // Prepare mod staging directory with junctions to workshop folders
 async function prepareModStaging(steamPath, dayzPath, requiredMods) {
   console.log('[Mod Staging] ========== PREPARING MOD STAGING ==========');
@@ -1045,6 +1136,17 @@ async function prepareModStaging(steamPath, dayzPath, requiredMods) {
   
   if (failures.length > 0) {
     console.warn(`[Mod Staging] Failed to stage ${failures.length} mods:`, failures);
+  }
+  
+  // Copy bikey files for staged mods (mod signature verification)
+  if (stagedMods.length > 0) {
+    console.log(`[Bikey] ========== COPYING MOD BIKEYS ==========`);
+    const bikeyResult = await copyModBikeys(requiredMods, libraries, dayzPath);
+    console.log(`[Bikey] Copied ${bikeyResult.copied} bikey files from ${bikeyResult.modsWithBikeys} mods`);
+    
+    if (bikeyResult.errors.length > 0) {
+      console.warn(`[Bikey] ${bikeyResult.errors.length} errors during bikey copy:`, bikeyResult.errors);
+    }
   }
   
   // Success if either:
