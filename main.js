@@ -594,6 +594,11 @@ async function queryServerMods(serverAddress) {
   try {
     console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
     
+    // Parse and normalize server address (fixes IPv6/bracket handling)
+    const { ip, port } = parseServerAddress(serverAddress);
+    const normalizedAddress = `${ip}:${port}`;
+    console.log(`[A2S Query] Normalized address: ${normalizedAddress}`);
+    
     // Wrap the query in a Promise.race with proper timeout handling
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
@@ -603,7 +608,7 @@ async function queryServerMods(serverAddress) {
     });
     
     // Use library's built-in retry mechanism with increased overall timeout
-    const queryPromise = queryGameServerRules(serverAddress, RETRY_ATTEMPTS, TIMEOUT_MS);
+    const queryPromise = queryGameServerRules(normalizedAddress, RETRY_ATTEMPTS, TIMEOUT_MS);
     
     // Race between query and timeout with proper cleanup
     let result;
