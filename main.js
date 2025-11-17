@@ -586,41 +586,152 @@ function matchModByName(serverModName, installedMods) {
   return null;
 }
 
-// Query server for mod list using A2S protocol with timeout wrapper
-async function queryServerMods(serverAddress) {
-  const TIMEOUT_MS = 5000; // 5 second timeout per attempt (increased from 3s)
-  const RETRY_ATTEMPTS = 3; // 3 retry attempts (increased from 2)
+// Multi-port A2S probing - tries multiple candidate ports in parallel (like DZSA Launcher)
+// Returns FIRST successful response with the port that worked
+async function queryServerWithPortProbing(ip, gamePort, queryFunction, queryType = 'info') {
+  const PROBE_TIMEOUT_MS = 3000; // 3 seconds per port attempt
   
+  // Generate candidate ports to try (based on DZSA Launcher behavior)
+  const candidatePorts = [
+    gamePort + 1,      // Most common: game port + 1
+    27016,             // Steam default query port
+    gamePort + 4,      // Less common: game port + 4
+  ];
+  
+  // Remove duplicates and invalid ports
+  const uniquePorts = [...new Set(candidatePorts)].filter(p => p > 0 && p <= 65535);
+  
+  console.log(`[A2S Multi-Port] Probing ${ip} for ${queryType} on ports: ${uniquePorts.join(', ')}`);
+  const startTime = Date.now();
+  
+  // Create controller to track if we've already succeeded (for logging cleanup)
+  let firstSuccess = null;
+  const timeoutIds = [];
+  
+  // Try all ports in parallel - return on FIRST success
+  const probePromises = uniquePorts.map(async (port) => {
+    const portStartTime = Date.now();
+    try {
+      const address = `${ip}:${port}`;
+      
+      // Create timeout promise for this specific port
+      let timeoutId;
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error(`Port ${port} timeout`)), PROBE_TIMEOUT_MS);
+        timeoutIds.push(timeoutId);
+      });
+      
+      // Race the query against timeout
+      const result = await Promise.race([
+        queryFunction(address, 2, PROBE_TIMEOUT_MS), // 2 retries per port
+        timeoutPromise
+      ]);
+      
+      // Clear timeout on success
+      clearTimeout(timeoutId);
+      
+      const elapsed = Date.now() - portStartTime;
+      console.log(`[A2S Multi-Port] ✓ Port ${port} responded in ${elapsed}ms`);
+      
+      // Return success immediately (first one wins the race)
+      return { success: true, result, port, elapsed };
+    } catch (error) {
+      const elapsed = Date.now() - portStartTime;
+      
+      // Only log if we haven't succeeded yet (avoid spam after first success)
+      if (!firstSuccess) {
+        console.log(`[A2S Multi-Port] ✗ Port ${port} failed after ${elapsed}ms: ${error.message}`);
+      }
+      
+      // Throw to signal failure (Promise.any will ignore this if another succeeds)
+      throw { port, error: error.message, elapsed };
+    }
+  });
+  
+  // Use Promise.any to return the FIRST successful probe
+  try {
+    const result = await Promise.any(probePromises);
+    firstSuccess = result;
+    
+    const totalElapsed = Date.now() - startTime;
+    console.log(`[A2S Multi-Port] ✓ SUCCESS on port ${result.port} (total time: ${totalElapsed}ms)`);
+    
+    // Clean up all pending timeouts
+    timeoutIds.forEach(id => clearTimeout(id));
+    
+    // Cache the successful port for this IP (for future queries)
+    const cacheKey = `a2s_port_${ip}`;
+    store.set(cacheKey, result.port);
+    console.log(`[A2S Multi-Port] Cached successful port ${result.port} for ${ip}`);
+    
+    return { 
+      success: true, 
+      result: result.result, 
+      port: result.port,
+      cacheHit: false
+    };
+  } catch (aggregateError) {
+    // All ports failed - aggregateError.errors contains all failures
+    const totalElapsed = Date.now() - startTime;
+    const attemptedPorts = uniquePorts.join(', ');
+    
+    // Clean up all pending timeouts
+    timeoutIds.forEach(id => clearTimeout(id));
+    
+    console.error(`[A2S Multi-Port] ✗ All ports failed after ${totalElapsed}ms (tried: ${attemptedPorts})`);
+    
+    return { 
+      success: false, 
+      error: `No response on any query port (tried: ${attemptedPorts})`,
+      attemptedPorts: uniquePorts
+    };
+  }
+}
+
+// Query server for mod list using A2S protocol with multi-port probing
+async function queryServerMods(serverAddress) {
   try {
     console.log(`[A2S Query] Querying server ${serverAddress} for mod list...`);
     
-    // Parse and normalize server address (fixes IPv6/bracket handling)
-    const { ip, port } = parseServerAddress(serverAddress);
-    const normalizedAddress = `${ip}:${port}`;
-    console.log(`[A2S Query] Normalized address: ${normalizedAddress}`);
+    // Parse server address to extract IP and game port
+    const { ip, port: gamePort } = parseServerAddress(serverAddress);
+    console.log(`[A2S Query] Parsed address: IP=${ip}, game port=${gamePort}`);
     
-    // Wrap the query in a Promise.race with proper timeout handling
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(new Error('A2S query timeout'));
-      }, TIMEOUT_MS);
-    });
+    // Check cache for previously successful query port
+    const cacheKey = `a2s_port_${ip}`;
+    const cachedPort = store.get(cacheKey);
     
-    // Use library's built-in retry mechanism with increased overall timeout
-    const queryPromise = queryGameServerRules(normalizedAddress, RETRY_ATTEMPTS, TIMEOUT_MS);
+    let probeResult;
     
-    // Race between query and timeout with proper cleanup
-    let result;
-    try {
-      result = await Promise.race([queryPromise, timeoutPromise]);
-      clearTimeout(timeoutId);
-    } catch (error) {
-      clearTimeout(timeoutId);
-      // Absorb any late rejection from queryPromise if timeout won
-      queryPromise.catch(() => {});
-      throw error;
+    if (cachedPort) {
+      // Try cached port first (fast path)
+      console.log(`[A2S Query] Using cached query port ${cachedPort} for ${ip}`);
+      const cachedAddress = `${ip}:${cachedPort}`;
+      
+      try {
+        const result = await Promise.race([
+          queryGameServerRules(cachedAddress, 2, 3000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Cached port timeout')), 3000))
+        ]);
+        
+        console.log(`[A2S Query] ✓ Cached port ${cachedPort} still works`);
+        probeResult = { success: true, result, port: cachedPort, cacheHit: true };
+      } catch (error) {
+        console.warn(`[A2S Query] Cached port ${cachedPort} failed, falling back to multi-port probe`);
+        // Cache miss - do full probe
+        probeResult = await queryServerWithPortProbing(ip, gamePort, queryGameServerRules, 'rules');
+      }
+    } else {
+      // No cache - do full multi-port probe
+      probeResult = await queryServerWithPortProbing(ip, gamePort, queryGameServerRules, 'rules');
     }
+    
+    // Check if probe was successful
+    if (!probeResult.success) {
+      throw new Error(probeResult.error || 'A2S query failed on all ports');
+    }
+    
+    const result = probeResult.result;
     
     console.log(`[A2S Query] ✓ Received ${result.ruleCount} rules from server`);
     
@@ -754,10 +865,8 @@ function parseServerAddress(serverAddress) {
   return { ip, port: parsedPort };
 }
 
-// Query server for info using A2S protocol with timeout wrapper
+// Query server for info using A2S protocol with multi-port probing
 async function queryServerInfo(serverAddress) {
-  const TIMEOUT_MS = 5000; // 5 second timeout (increased from 3s)
-  
   // Default structure returned on failure
   const emptyInfo = {
     name: null,
@@ -775,34 +884,49 @@ async function queryServerInfo(serverAddress) {
   try {
     console.log(`[A2S Info Query] Querying server ${serverAddress} for info...`);
     
-    // Validate server address format
-    const { ip, port } = parseServerAddress(serverAddress);
+    // Parse server address to extract IP and game port
+    const { ip, port: gamePort } = parseServerAddress(serverAddress);
+    console.log(`[A2S Info Query] Parsed address: IP=${ip}, game port=${gamePort}`);
     
-    if (!port || isNaN(port)) {
+    if (!gamePort || isNaN(gamePort)) {
       throw new Error(`Invalid port in server address: ${serverAddress}`);
     }
     
-    // Wrap the query in a Promise.race with proper timeout handling
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(new Error('A2S info query timeout'));
-      }, TIMEOUT_MS);
-    });
+    // Check cache for previously successful query port
+    const cacheKey = `a2s_port_${ip}`;
+    const cachedPort = store.get(cacheKey);
     
-    // FIX: steam-server-query expects string "ip:port", not object
-    const queryPromise = queryGameServerInfo(`${ip}:${port}`, 3, TIMEOUT_MS);
+    let probeResult;
     
-    // Race between query and timeout with proper cleanup
-    let result;
-    try {
-      result = await Promise.race([queryPromise, timeoutPromise]);
-      clearTimeout(timeoutId);
-    } catch (error) {
-      clearTimeout(timeoutId);
-      queryPromise.catch(() => {});
-      throw error;
+    if (cachedPort) {
+      // Try cached port first (fast path)
+      console.log(`[A2S Info Query] Using cached query port ${cachedPort} for ${ip}`);
+      const cachedAddress = `${ip}:${cachedPort}`;
+      
+      try {
+        const result = await Promise.race([
+          queryGameServerInfo(cachedAddress, 2, 3000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Cached port timeout')), 3000))
+        ]);
+        
+        console.log(`[A2S Info Query] ✓ Cached port ${cachedPort} still works`);
+        probeResult = { success: true, result, port: cachedPort, cacheHit: true };
+      } catch (error) {
+        console.warn(`[A2S Info Query] Cached port ${cachedPort} failed, falling back to multi-port probe`);
+        // Cache miss - do full probe
+        probeResult = await queryServerWithPortProbing(ip, gamePort, queryGameServerInfo, 'info');
+      }
+    } else {
+      // No cache - do full multi-port probe
+      probeResult = await queryServerWithPortProbing(ip, gamePort, queryGameServerInfo, 'info');
     }
+    
+    // Check if probe was successful
+    if (!probeResult.success) {
+      throw new Error(probeResult.error || 'A2S info query failed on all ports');
+    }
+    
+    const result = probeResult.result;
     
     console.log(`[A2S Info Query] ✓ Received server info:`, {
       name: result.name,
