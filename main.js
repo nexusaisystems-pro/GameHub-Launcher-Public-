@@ -55,6 +55,80 @@ let pendingProtocolUrl = null; // Buffer for protocol URLs that arrive before wi
 let callbackServer = null; // Local HTTP server for OAuth callbacks
 let callbackServerTimeout = null; // Timeout to close server if no callback received
 
+// Ensure Steamworks SDK is accessible in packaged app
+function ensureSteamworksSDK() {
+  try {
+    // Determine platform-specific SDK library file
+    let sdkSubDir, sdkFileName;
+    if (process.platform === 'win32') {
+      sdkSubDir = 'win64';
+      sdkFileName = 'steam_api64.dll';
+    } else if (process.platform === 'darwin') {
+      sdkSubDir = 'osx';
+      sdkFileName = 'libsteam_api.dylib';
+    } else if (process.platform === 'linux') {
+      sdkSubDir = 'linux64';
+      sdkFileName = 'libsteam_api.so';
+    } else {
+      console.warn('[Steam SDK] Unsupported platform:', process.platform);
+      return;
+    }
+    
+    // In packaged apps, SDK is in app.asar.unpacked
+    // Copy it to userData where steamworks-ffi-node can find it
+    const userDataPath = app.getPath('userData');
+    const targetSDKPath = path.join(userDataPath, 'steamworks_sdk', 'redistributable_bin', sdkSubDir);
+    const targetLib = path.join(targetSDKPath, sdkFileName);
+    
+    // If library already exists in userData, we're done
+    if (fs.existsSync(targetLib)) {
+      console.log('[Steam SDK] Already accessible at:', targetLib);
+      return;
+    }
+    
+    // Find the source library from either unpacked ASAR or development location
+    let sourceLib = null;
+    const possibleSources = [
+      // Development
+      path.join(__dirname, '..', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName),
+      // Packaged (unpacked ASAR)
+      path.join(process.resourcesPath, 'app.asar.unpacked', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName),
+      // Packaged (alternative unpacked location)
+      path.join(app.getAppPath(), '..', 'app.asar.unpacked', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName)
+    ];
+    
+    for (const source of possibleSources) {
+      if (fs.existsSync(source)) {
+        sourceLib = source;
+        console.log('[Steam SDK] Found source library at:', source);
+        break;
+      }
+    }
+    
+    if (!sourceLib) {
+      console.error(`[Steam SDK] Could not find ${sdkFileName} in any expected location`);
+      console.error('[Steam SDK] Searched:', possibleSources);
+      return;
+    }
+    
+    // Create target directory
+    fs.mkdirSync(targetSDKPath, { recursive: true });
+    
+    // Copy library to userData
+    fs.copyFileSync(sourceLib, targetLib);
+    console.log('[Steam SDK] ✓ Copied SDK to accessible location:', targetLib);
+    
+    // On Unix systems, ensure the library is executable
+    if (process.platform !== 'win32') {
+      fs.chmodSync(targetLib, 0o755);
+      console.log('[Steam SDK] ✓ Made library executable');
+    }
+    
+  } catch (error) {
+    console.error('[Steam SDK] Failed to ensure SDK accessibility:', error.message);
+  }
+}
+
 // Initialize Steamworks using steamworks-ffi-node (FFI-based, Electron 38 compatible)
 function initSteam() {
   try {
@@ -1233,6 +1307,10 @@ function createWindow() {
   // This prevents the app from freezing during startup if Steam is slow to respond
   setImmediate(() => {
     console.log('[Steam] Starting asynchronous initialization...');
+    
+    // Ensure Steamworks SDK is accessible in packaged app
+    ensureSteamworksSDK();
+    
     initSteam();
     
     // Send updated steam availability after async init
