@@ -86,12 +86,14 @@ function ensureSteamworksSDK() {
       return;
     }
     
-    // Find the source library from either unpacked ASAR or development location
+    // Find the source library from either extraResources or development location
     let sourceLib = null;
     const possibleSources = [
       // Development
       path.join(__dirname, '..', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName),
-      // Packaged (unpacked ASAR)
+      // Packaged (extraResources - recommended)
+      path.join(process.resourcesPath, 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName),
+      // Packaged (unpacked ASAR - fallback)
       path.join(process.resourcesPath, 'app.asar.unpacked', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName),
       // Packaged (alternative unpacked location)
       path.join(app.getAppPath(), '..', 'app.asar.unpacked', 'steamworks_sdk', 'redistributable_bin', sdkSubDir, sdkFileName)
@@ -203,7 +205,8 @@ function ensureSteamworks() {
   const client = initSteam();
   
   if (!client || !client.workshop) {
-    throw new Error('Steamworks initialization failed. Make sure Steam is running and you own DayZ.');
+    console.warn('[Steam] Steamworks not available - mod downloads will be disabled');
+    return null;
   }
   
   return client;
@@ -1606,6 +1609,13 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
   try {
     const steam = ensureSteamworks();
     
+    if (!steam) {
+      return { 
+        success: false, 
+        error: 'Mod downloads require the Steamworks SDK. Please reinstall the launcher or contact support.' 
+      };
+    }
+    
     const results = [];
     for (const modId of modIds) {
       try {
@@ -1638,6 +1648,10 @@ ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
 ipcMain.handle('get-mods-download-progress', async (event, { modIds }) => {
   try {
     const steam = ensureSteamworks();
+    
+    if (!steam) {
+      return { success: false, error: 'Steamworks SDK not available' };
+    }
     
     const progress = {};
     
@@ -1740,6 +1754,11 @@ ipcMain.handle('refresh-single-mod', async (event, { workshopId }) => {
 ipcMain.handle('unsubscribe-from-mod', async (event, { workshopId }) => {
   try {
     const steam = ensureSteamworks();
+    
+    if (!steam) {
+      return { success: false, error: 'Steamworks SDK not available' };
+    }
+    
     await steam.workshop.unsubscribeItem(BigInt(workshopId));
     console.log('[Steam] Unsubscribed from mod:', workshopId);
     return { success: true };
@@ -1987,6 +2006,10 @@ ipcMain.handle('get-steam-id', async () => {
   try {
     const steam = ensureSteamworks();
     
+    if (!steam) {
+      return { success: false, error: 'Steamworks SDK not available' };
+    }
+    
     const steamId = steam.localplayer.getSteamId();
     const steamName = steam.localplayer.getName();
     
@@ -2072,6 +2095,10 @@ ipcMain.handle('validate-session', async () => {
 ipcMain.handle('link-steam-account', async () => {
   try {
     const steam = ensureSteamworks();
+    
+    if (!steam) {
+      return { success: false, error: 'Steamworks SDK not available' };
+    }
     
     const { net } = require('electron');
     const steamId = steam.localplayer.getSteamId();
@@ -2406,6 +2433,10 @@ ipcMain.handle('get-unused-mods', async () => {
 ipcMain.handle('unsubscribe-from-mods-bulk', async (event, { workshopIds, deleteFiles = false }) => {
   try {
     const steam = ensureSteamworks();
+    
+    if (!steam) {
+      return { success: false, error: 'Steamworks SDK not available', results: [] };
+    }
     
     console.log(`[Mods] Bulk unsubscribing from ${workshopIds.length} mods...`);
     const results = [];
