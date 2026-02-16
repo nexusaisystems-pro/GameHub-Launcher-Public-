@@ -98,5 +98,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for deep link join event (from web browser)
   onDeepLinkJoin: (callback) => {
     ipcRenderer.on('deep-link-join', (event, data) => callback(data));
+  },
+
+  // Listen for automatic mod sync completion
+  onAutoSyncComplete: (callback) => {
+    ipcRenderer.on('auto-sync-complete', (event, data) => callback(data));
   }
 });

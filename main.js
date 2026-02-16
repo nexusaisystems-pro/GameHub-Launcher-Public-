@@ -1569,6 +1569,92 @@ function createWindow() {
   });
 }
 
+let autoSyncCompleted = false;
+
+async function autoSyncModsToCloud() {
+  if (autoSyncCompleted) {
+    console.log('[AutoSync] Already synced this session, skipping');
+    return;
+  }
+
+  try {
+    const token = store.get('authToken');
+    if (!token) {
+      console.log('[AutoSync] Skipping - user not logged in');
+      return;
+    }
+
+    const steamPath = store.get('steamPath') || detectSteamPath();
+    if (!steamPath) {
+      console.log('[AutoSync] Skipping - no Steam path detected');
+      return;
+    }
+
+    autoSyncCompleted = true;
+
+    console.log('[AutoSync] Starting automatic mod sync to cloud...');
+    const installedMods = scanInstalledMods(steamPath);
+
+    if (installedMods.length === 0) {
+      console.log('[AutoSync] No installed mods found');
+      return;
+    }
+
+    console.log(`[AutoSync] Found ${installedMods.length} installed mods, syncing to cloud...`);
+
+    const modsPayload = installedMods.map(mod => ({
+      workshopId: mod.workshopId,
+      title: mod.name || mod.title || `Mod_${mod.workshopId}`,
+      fileSize: mod.size || 0,
+      lastUpdated: mod.timeUpdated ? new Date(mod.timeUpdated * 1000).toISOString() : undefined,
+    }));
+
+    const { net } = require('electron');
+    const body = JSON.stringify({ mods: modsPayload });
+
+    const request = net.request({
+      method: 'POST',
+      url: `${BACKEND_URL}/api/user/mods/sync`,
+      session: require('electron').session.defaultSession
+    });
+
+    request.setHeader('Authorization', `Bearer ${token}`);
+    request.setHeader('Content-Type', 'application/json');
+
+    request.on('response', (response) => {
+      let data = '';
+      response.on('data', (chunk) => { data += chunk.toString(); });
+      response.on('end', () => {
+        if (response.statusCode === 200) {
+          try {
+            const result = JSON.parse(data);
+            console.log(`[AutoSync] Successfully synced ${result.count} mods to cloud`);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('auto-sync-complete', {
+                count: result.count,
+                success: true
+              });
+            }
+          } catch (e) {
+            console.error('[AutoSync] Failed to parse response:', e);
+          }
+        } else {
+          console.error(`[AutoSync] Server returned ${response.statusCode}`);
+        }
+      });
+    });
+
+    request.on('error', (error) => {
+      console.error('[AutoSync] Request failed:', error.message);
+    });
+
+    request.write(body);
+    request.end();
+  } catch (error) {
+    console.error('[AutoSync] Error:', error.message);
+  }
+}
+
 /**
  * Orchestration layer for launch preparation
  * Validates paths, checks mods, stages junctions, and optionally launches
@@ -2285,6 +2371,7 @@ ipcMain.handle('validate-session', async () => {
               if (result.success && result.user) {
                 store.set('authUser', result.user);
                 console.log('[Session] Valid session! User:', result.user.email);
+                setTimeout(() => autoSyncModsToCloud(), 3000);
                 resolve({ success: true, user: result.user });
               } else {
                 // Clear stale auth data
@@ -2979,6 +3066,7 @@ async function handleProtocolUrl(url) {
         if (user) {
           store.set('authUser', user);
           mainWindow.webContents.send('auth-success', { user, token });
+          setTimeout(() => autoSyncModsToCloud(), 3000);
         } else {
           console.error('[Auth Callback] Failed to fetch user profile');
         }
@@ -3040,6 +3128,7 @@ async function handleProtocolUrl(url) {
           
           // Notify frontend about successful login
           mainWindow.webContents.send('auth-success', { user, token });
+          setTimeout(() => autoSyncModsToCloud(), 3000);
           
           // Open browser to set desktop detection flag
           shell.openExternal(`${BACKEND_URL}/#/desktop-detected`);
@@ -3158,6 +3247,7 @@ function startCallbackServer() {
               // Notify frontend
               if (mainWindow) {
                 mainWindow.webContents.send('auth-success', { user, token });
+                setTimeout(() => autoSyncModsToCloud(), 3000);
               }
               
               // Send success page to browser
