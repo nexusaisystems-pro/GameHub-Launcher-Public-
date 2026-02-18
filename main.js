@@ -2868,7 +2868,23 @@ async function handleJoinServerRequest(url) {
       }));
       
       fallbackUsed = true;
-      console.log(`[Join Request] Using ${requiredMods.length} mods from URL params:`, JSON.stringify(requiredMods, null, 2));
+      console.log(`[Join Request] Using ${requiredMods.length} mods from URL params`);
+
+      if (requiredMods.length > 0) {
+        console.log('[Join Request] Resolving mod names from Steam Workshop API...');
+        try {
+          const workshopDetails = await fetchWorkshopModDetails(modIds);
+          console.log(`[Join Request] Resolved ${workshopDetails.length} mod names from Steam API`);
+          for (const mod of requiredMods) {
+            const detail = workshopDetails.find(d => d.publishedfileid === mod.steamWorkshopId.toString());
+            if (detail && detail.title) {
+              mod.name = detail.title;
+            }
+          }
+        } catch (err) {
+          console.warn('[Join Request] Failed to resolve mod names from Steam API:', err.message);
+        }
+      }
     }
     
     // STEP 2: Scan installed mods (with caching)
@@ -2967,17 +2983,20 @@ async function handleJoinServerRequest(url) {
         console.log('[Join Request] Received mod details from backend:', response.length || 0, 'mods');
         console.log('[Join Request] Response data:', JSON.stringify(response, null, 2));
         
-        // Enrich missing mods with file sizes (backend returns fileSize, not sizeBytes)
         for (let i = 0; i < missingMods.length; i++) {
           const detail = response.find(d => d.workshopId === missingMods[i].steamWorkshopId.toString());
-          console.log(`[Join Request] Looking for ${missingMods[i].steamWorkshopId}, found:`, detail);
           
-          if (detail && detail.fileSize) {
-            missingMods[i].sizeBytes = detail.fileSize; // Map fileSize to sizeBytes
-            console.log(`[Join Request] ✓ ${missingMods[i].name}: ${(missingMods[i].sizeBytes / 1024 / 1024 / 1024).toFixed(2)} GB`);
+          if (detail) {
+            if (detail.fileSize) {
+              missingMods[i].sizeBytes = detail.fileSize;
+            }
+            if (detail.title && missingMods[i].name.startsWith('Workshop Item ')) {
+              missingMods[i].name = detail.title;
+            }
+            console.log(`[Join Request] ✓ ${missingMods[i].name}: ${((missingMods[i].sizeBytes || 0) / 1024 / 1024 / 1024).toFixed(2)} GB`);
           } else {
             missingMods[i].sizeBytes = 0;
-            console.warn(`[Join Request] ✗ Could not fetch size for ${missingMods[i].name} - detail:`, detail);
+            console.warn(`[Join Request] ✗ No details for ${missingMods[i].name}`);
           }
         }
       } catch (error) {
