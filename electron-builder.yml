@@ -1,0 +1,33 @@
+appId: com.nexusai.gamehub-launcher
+productName: GameHub Launcher
+copyright: Copyright © 2026 Nexus AI Systems
+
+directories:
+  output: dist
+  buildResources: build
+
+asar: true
+asarUnpack:
+  - "node_modules/steamworks-ffi-node/**"
+  - "node_modules/ffi-napi/**"
+  - "node_modules/ref-napi/**"
+
+extraResources:
+  - from: "steamworks_sdk"
+    to: "steamworks_sdk"
+    filter:
+      - "**/*"
+
+win:
+  target:
+    - nsis
+  icon: build/icon.ico
+
+nsis:
+  oneClick: false
+  allowToDir: true
+  perMachine: false
+
+files:
+  - "**/*"
+  - "!steamworks_sdk/**"
