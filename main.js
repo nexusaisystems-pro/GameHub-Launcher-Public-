@@ -80,8 +80,7 @@ function ensureSteamworksSDK() {
     const targetSDKPath = path.join(userDataPath, 'steamworks_sdk', 'redistributable_bin', sdkSubDir);
     const targetLib = path.join(targetSDKPath, sdkFileName);
     
-    // If library already exists in userData, we're done
-    if (fs.existsSync(targetLib)) {
+    if (fs.existsSync(targetLib) && fs.statSync(targetLib).size > 0) {
       console.log('[Steam SDK] Already accessible at:', targetLib);
       return;
     }
@@ -142,28 +141,18 @@ function initSteam() {
       steamCallbackInterval = null;
     }
     
-    // FIX: Create steam_appid.txt in app directory to avoid EPERM errors
-    // Steamworks SDK requires this file in the working directory
-    // Packaged Electron apps have cwd = System32, which requires admin permissions
-    const appPath = app.getAppPath();
-    const steamAppIdPath = path.join(appPath, 'steam_appid.txt');
+    // Create steam_appid.txt in userData directory (always writable, even in ASAR-packaged apps)
+    // Set SteamAppId env var instead of process.chdir to avoid breaking relative paths
+    const userDataPath = app.getPath('userData');
+    const steamAppIdPath = path.join(userDataPath, 'steam_appid.txt');
     
     try {
       fs.writeFileSync(steamAppIdPath, '221100'); // DayZ App ID
+      process.env.SteamAppId = '221100';
       console.log('[Steam] Created steam_appid.txt at:', steamAppIdPath);
     } catch (writeError) {
       console.warn('[Steam] Failed to write steam_appid.txt:', writeError.message);
-      // Try user data directory as fallback
-      const userDataPath = app.getPath('userData');
-      const fallbackPath = path.join(userDataPath, 'steam_appid.txt');
-      try {
-        fs.writeFileSync(fallbackPath, '221100');
-        console.log('[Steam] Created steam_appid.txt at fallback location:', fallbackPath);
-        // Change working directory to user data
-        process.chdir(userDataPath);
-      } catch (fallbackError) {
-        console.error('[Steam] Failed to create steam_appid.txt at any location:', fallbackError.message);
-      }
+      process.env.SteamAppId = '221100';
     }
     
     const SteamworksSDK = require('steamworks-ffi-node').default;
@@ -589,11 +578,12 @@ function matchModByName(serverModName, installedMods) {
 // Multi-port A2S probing - tries multiple candidate ports in parallel (like DZSA Launcher)
 // Returns FIRST successful response with the port that worked
 async function queryServerWithPortProbing(ip, gamePort, queryFunction, queryType = 'info') {
-  const PROBE_TIMEOUT_MS = 3000; // 3 seconds per port attempt
+  const PROBE_TIMEOUT_MS = 5000; // 5 seconds per port attempt (DayZ servers can be slow)
   
-  // Generate candidate ports to try (based on DZSA Launcher behavior)
+  // Generate candidate ports to try (DayZ-specific offsets + common fallbacks)
   const candidatePorts = [
-    gamePort + 1,      // Most common: game port + 1
+    gamePort + 1,      // Most common: game port + 1 (e.g. 2302 → 2303)
+    gamePort + 24404,  // DayZ default query port offset (e.g. 2302 → 26706)
     27016,             // Steam default query port
     gamePort + 4,      // Less common: game port + 4
   ];
@@ -659,10 +649,9 @@ async function queryServerWithPortProbing(ip, gamePort, queryFunction, queryType
     // Clean up all pending timeouts
     timeoutIds.forEach(id => clearTimeout(id));
     
-    // Cache the successful port for this IP (for future queries)
-    const cacheKey = `a2s_port_${ip}`;
+    const cacheKey = `a2s_${queryType}_port_${ip}`;
     store.set(cacheKey, result.port);
-    console.log(`[A2S Multi-Port] Cached successful port ${result.port} for ${ip}`);
+    console.log(`[A2S Multi-Port] Cached successful ${queryType} port ${result.port} for ${ip}`);
     
     return { 
       success: true, 
@@ -697,15 +686,13 @@ async function queryServerMods(serverAddress) {
     const { ip, port: gamePort } = parseServerAddress(serverAddress);
     console.log(`[A2S Query] Parsed address: IP=${ip}, game port=${gamePort}`);
     
-    // Check cache for previously successful query port
-    const cacheKey = `a2s_port_${ip}`;
+    const cacheKey = `a2s_rules_port_${ip}`;
     const cachedPort = store.get(cacheKey);
     
     let probeResult;
     
     if (cachedPort) {
-      // Try cached port first (fast path)
-      console.log(`[A2S Query] Using cached query port ${cachedPort} for ${ip}`);
+      console.log(`[A2S Query] Using cached rules port ${cachedPort} for ${ip}`);
       const cachedAddress = `${ip}:${cachedPort}`;
       
       try {
@@ -892,15 +879,13 @@ async function queryServerInfo(serverAddress) {
       throw new Error(`Invalid port in server address: ${serverAddress}`);
     }
     
-    // Check cache for previously successful query port
-    const cacheKey = `a2s_port_${ip}`;
+    const cacheKey = `a2s_info_port_${ip}`;
     const cachedPort = store.get(cacheKey);
     
     let probeResult;
     
     if (cachedPort) {
-      // Try cached port first (fast path)
-      console.log(`[A2S Info Query] Using cached query port ${cachedPort} for ${ip}`);
+      console.log(`[A2S Info Query] Using cached info port ${cachedPort} for ${ip}`);
       const cachedAddress = `${ip}:${cachedPort}`;
       
       try {
@@ -1424,9 +1409,12 @@ async function launchDayZ(serverAddress, requiredMods) {
         'DayZ_x64.exe'
       ];
       
-      // Add connect parameter
-      args.push(`+connect`);
-      args.push(serverAddress);
+      // Add connect parameter (DayZ uses -connect=ip -port=N, not Source-engine +connect)
+      const [connectIp, connectPort] = serverAddress.split(':');
+      args.push(`-connect=${connectIp}`);
+      if (connectPort) {
+        args.push(`-port=${connectPort}`);
+      }
       
       // Add mod parameter using ABSOLUTE paths (DZSA format)
       if (stagingResult.stagedMods.length > 0) {
@@ -1447,14 +1435,10 @@ async function launchDayZ(serverAddress, requiredMods) {
         args.push(...additionalArgs.map(arg => arg.replace(/^"(.*)"$/, '$1')));
       }
       
-      console.log('[Launch] Launching DayZ via DayZ_BE.exe (direct launch)...');
-      console.log('[Launch] DayZ BE exe:', dayzBEExe);
-      console.log('[Launch] Arguments:', args.join(' '));
       console.log('[Launch] Mod count:', stagingResult.stagedMods.length);
       console.log('[Launch] Staged mods:', stagingResult.stagedMods);
       console.log('[Launch] Server:', serverAddress);
       
-      // Log full mod paths for debugging
       if (stagingResult.stagedMods.length > 0) {
         console.log('[Launch] Full mod paths:');
         stagingResult.stagedMods.forEach(alias => {
@@ -1464,11 +1448,32 @@ async function launchDayZ(serverAddress, requiredMods) {
         });
       }
       
-      // Launch using spawn for proper process handling
-      const dayzProcess = spawn(dayzBEExe, args, {
+      // Launch via Steam to ensure BattlEye + Steam overlay work properly
+      const steamExe = path.join(steamPath, 'steam.exe');
+      const steamExists = fs.existsSync(steamExe);
+      
+      let launchExe, launchArgs;
+      
+      if (steamExists) {
+        // Preferred: Launch through Steam (-applaunch ensures proper Steam session)
+        launchExe = steamExe;
+        launchArgs = ['-applaunch', '221100', ...args.slice(4)]; // Skip DayZ_BE 0 1 1 prefix, keep -exe and everything after
+        console.log('[Launch] Launching DayZ via Steam (-applaunch 221100)...');
+        console.log('[Launch] Steam exe:', steamExe);
+      } else {
+        // Fallback: Direct DayZ_BE.exe launch (may have BattlEye/overlay issues)
+        launchExe = dayzBEExe;
+        launchArgs = args;
+        console.log('[Launch] Steam.exe not found, falling back to direct DayZ_BE.exe launch...');
+        console.log('[Launch] DayZ BE exe:', dayzBEExe);
+      }
+      
+      console.log('[Launch] Arguments:', launchArgs.join(' '));
+      
+      const dayzProcess = spawn(launchExe, launchArgs, {
         detached: true,
         stdio: 'ignore',
-        cwd: dayzPath  // Set working directory to DayZ folder
+        cwd: dayzPath
       });
       
       // Unref so parent process can exit independently
@@ -1922,14 +1927,53 @@ ipcMain.handle('launch-server', async (event, { serverAddress, requiredMods }) =
   return result;
 });
 
+ipcMain.handle('launch-game', async (event, { serverAddress, requiredMods }) => {
+  console.log('[Launch] Received launch-game request:', { serverAddress, modCount: requiredMods?.length || 0 });
+  const result = await prepareLaunch(serverAddress, requiredMods, true);
+  
+  if (result.canLaunch && result.launchResult?.success) {
+    console.log('[Launch] launch-game: Saving to recent servers...');
+    const latestJoined = store.get('latestJoined', []);
+    const [ip, port] = serverAddress.split(':');
+    latestJoined.unshift({
+      joined: new Date().toISOString(),
+      endpoint: { ip, port: parseInt(port) }
+    });
+    store.set('latestJoined', latestJoined.slice(0, 50));
+    
+    recordModUsageMetadata(serverAddress, result.enrichedMods);
+    
+    syncRecentServerToBrowser(serverAddress).catch(err => {
+      console.warn('[Launch] Failed to sync recent server to browser:', err.message);
+    });
+  }
+  
+  return result;
+});
+
+ipcMain.handle('close-app', () => {
+  console.log('[App] Close requested via IPC');
+  app.quit();
+});
+
 ipcMain.handle('subscribe-to-mods', async (event, { modIds }) => {
   try {
-    const steam = ensureSteamworks();
+    let steamClient = ensureSteamworks();
     
-    if (!steam) {
+    if (!steamClient) {
+      console.log('[Steam] Steamworks not ready, waiting up to 5 seconds for async init...');
+      await new Promise(r => setTimeout(r, 3000));
+      steamClient = ensureSteamworks();
+      if (!steamClient) {
+        await new Promise(r => setTimeout(r, 2000));
+        steamClient = ensureSteamworks();
+      }
+    }
+    
+    if (!steamClient) {
       return { 
         success: false, 
-        error: 'Mod downloads require the Steamworks SDK. Please reinstall the launcher or contact support.' 
+        error: 'Mod downloads require the Steamworks SDK. Please ensure Steam is running and you own DayZ, then restart the launcher.' 
       };
     }
     
@@ -2477,12 +2521,7 @@ ipcMain.handle('ping-server', async (event, { serverAddress }) => {
     const startTime = Date.now();
     const [ip, port] = serverAddress.split(':');
     
-    // Query server info with a short timeout
-    await queryGameServerInfo({ 
-      ip, 
-      port: parseInt(port),
-      timeout: 3000 // 3 second timeout
-    });
+    await queryGameServerInfo(`${ip}:${parseInt(port)}`, 1, 3000);
     
     const ping = Date.now() - startTime;
     console.log(`[Ping] ${serverAddress} → ${ping}ms`);
@@ -2511,11 +2550,7 @@ ipcMain.handle('ping-servers', async (event, { serverAddresses }) => {
           const startTime = Date.now();
           const [ip, port] = address.split(':');
           
-          await queryGameServerInfo({ 
-            ip, 
-            port: parseInt(port),
-            timeout: 3000
-          });
+          await queryGameServerInfo(`${ip}:${parseInt(port)}`, 1, 3000);
           
           const ping = Date.now() - startTime;
           results[address] = { success: true, ping };
