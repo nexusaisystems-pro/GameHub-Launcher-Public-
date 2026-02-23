@@ -1,9 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const noop = () => {};
+const noopAsync = async () => ({});
+const noopFalse = async () => ({ success: false, error: 'Not implemented in Phase 1 launcher' });
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isDesktop: true,
 
+  // ─── Phase 1: Implemented ─────────────────────────────────────
   loadSettings: () => ipcRenderer.invoke('load-settings'),
+  getSettings: () => ipcRenderer.invoke('load-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
   browseFolder: (opts) => ipcRenderer.invoke('browse-folder', opts),
 
@@ -16,4 +22,86 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   closeApp: () => ipcRenderer.invoke('close-app'),
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+
+  // ─── Phase 1: Simplified launch (uses Steam + workshop pages) ──
+  launchGame: (data) => ipcRenderer.invoke('join-server', {
+    ip: data.serverAddress?.split(':')[0],
+    port: data.serverAddress?.split(':')[1],
+    mods: data.requiredMods || [],
+  }),
+  verifyLaunchReady: async (data) => {
+    const result = await ipcRenderer.invoke('check-mods', {
+      requiredModIds: (data.requiredMods || []).map(m => m.workshopId || m.steamWorkshopId).filter(Boolean),
+    });
+    return {
+      canLaunch: result.missingIds.length === 0,
+      enrichedMods: data.requiredMods || [],
+      missingMods: (data.requiredMods || []).filter(m => 
+        result.missingIds.includes(m.workshopId || String(m.steamWorkshopId))
+      ),
+    };
+  },
+  launchServer: async (data) => {
+    const result = await ipcRenderer.invoke('check-mods', {
+      requiredModIds: (data.requiredMods || []).map(m => m.workshopId || m.steamWorkshopId).filter(Boolean),
+    });
+    if (result.missingIds.length > 0) {
+      return {
+        canLaunch: false,
+        enrichedMods: data.requiredMods || [],
+        missingMods: (data.requiredMods || []).filter(m =>
+          result.missingIds.includes(m.workshopId || String(m.steamWorkshopId))
+        ),
+      };
+    }
+    const [ip, port] = (data.serverAddress || '').split(':');
+    const launchResult = await ipcRenderer.invoke('join-server', {
+      ip, port, mods: data.requiredMods || [],
+    });
+    return { canLaunch: true, enrichedMods: data.requiredMods || [], launchResult };
+  },
+
+  // ─── Stubs: Auth (Phase 2) ─────────────────────────────────────
+  getAuthToken: async () => null,
+  getAuthUser: async () => null,
+  openLogin: async () => {},
+  logout: async () => {},
+  getSteamId: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  validateSession: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  linkSteamAccount: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+
+  // ─── Stubs: Mod Management (Phase 2) ───────────────────────────
+  getSubscribedMods: async () => [],
+  getModsWithMetadata: async () => ({ success: false, mods: [], totalSize: 0, totalMods: 0 }),
+  getUnusedMods: async () => ({ success: false, unusedMods: [], reclaimableSpace: 0, unusedCount: 0, activeServerCount: 0 }),
+  refreshSingleMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  subscribeToMods: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  getModsDownloadProgress: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  unsubscribeFromMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  unsubscribeFromModsBulk: async () => ({ success: false, results: [], successful: 0, total: 0, error: 'Not implemented in Phase 1' }),
+  openModInWorkshop: async (data) => {
+    if (data?.workshopId) {
+      require('electron').shell.openExternal(`https://steamcommunity.com/sharedfiles/filedetails/?id=${data.workshopId}`);
+    }
+  },
+  deleteModFiles: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+
+  // ─── Stubs: Ping (Phase 2) ─────────────────────────────────────
+  pingServer: async () => ({ success: false, ping: null, error: 'Not implemented in Phase 1' }),
+  pingServers: async () => ({ success: false, results: {} }),
+
+  // ─── Stubs: Event Listeners (no-ops) ───────────────────────────
+  onDesktopReady: (callback) => {
+    setTimeout(() => {
+      callback({
+        steamPath: null,
+        dayzPath: null,
+        steamAvailable: false,
+      });
+    }, 100);
+  },
+  onSteamInitialized: noop,
+  onAuthSuccess: noop,
+  onDeepLinkJoin: noop,
+  onAutoSyncComplete: noop,
 });
