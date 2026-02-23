@@ -4,6 +4,11 @@ const noop = () => {};
 const noopAsync = async () => ({});
 const noopFalse = async () => ({ success: false, error: 'Not implemented in Phase 1 launcher' });
 
+let cachedDesktopReady = null;
+ipcRenderer.on('desktop-ready', (_event, data) => {
+  cachedDesktopReady = data;
+});
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isDesktop: true,
 
@@ -90,18 +95,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pingServer: async () => ({ success: false, ping: null, error: 'Not implemented in Phase 1' }),
   pingServers: async () => ({ success: false, results: {} }),
 
-  // ─── Stubs: Event Listeners (no-ops) ───────────────────────────
+  // ─── Event Listeners ───────────────────────────────────────────
   onDesktopReady: (callback) => {
-    setTimeout(() => {
-      callback({
-        steamPath: null,
-        dayzPath: null,
-        steamAvailable: false,
-      });
-    }, 100);
+    if (cachedDesktopReady) {
+      setTimeout(() => callback(cachedDesktopReady), 0);
+    }
+    ipcRenderer.on('desktop-ready', (_event, data) => {
+      cachedDesktopReady = data;
+      callback(data);
+    });
   },
-  onSteamInitialized: noop,
-  onAuthSuccess: noop,
-  onDeepLinkJoin: noop,
-  onAutoSyncComplete: noop,
+  onSteamInitialized: (callback) => {
+    ipcRenderer.on('steam-initialized', (_event, data) => {
+      callback(data);
+    });
+  },
+  onAuthSuccess: (callback) => {
+    ipcRenderer.on('auth-success', (_event, data) => {
+      callback(data);
+    });
+  },
+  onDeepLinkJoin: (callback) => {
+    ipcRenderer.on('deep-link-join', (_event, data) => {
+      callback(data);
+    });
+  },
+  onAutoSyncComplete: (callback) => {
+    ipcRenderer.on('auto-sync-complete', (_event, data) => {
+      callback(data);
+    });
+  },
 });

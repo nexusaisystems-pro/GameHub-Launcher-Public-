@@ -69,6 +69,21 @@ function createWindow() {
 
   mainWindow.loadURL(BACKEND_URL);
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    const steamPath = store.get('steamPath');
+    const dayzPath = store.get('dayzPath');
+    const steamOk = steamPath && fs.existsSync(path.join(steamPath, 'steam.exe'));
+    const dayzOk = dayzPath && fs.existsSync(dayzPath);
+    
+    mainWindow.webContents.send('desktop-ready', {
+      steamPath: steamPath || null,
+      dayzPath: dayzPath || null,
+      steamAvailable: !!steamOk,
+      dayzDetected: !!dayzOk,
+    });
+    log.info('[App] Sent desktop-ready to renderer');
+  });
+
   mainWindow.on('resize', () => {
     const [width, height] = mainWindow.getSize();
     store.set('windowBounds', { width, height });
