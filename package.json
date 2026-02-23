@@ -1,6 +1,21 @@
 {
   "name": "gamehub-launcher-desktop",
-  "version": "3.0.0",
+  "version": "1.0.0",
   "main": "main.js",
-  "description": "GameHub Launcher - Desktop Application"
+  "description": "GameHub Launcher - DayZ Server Browser & Launcher",
+  "author": "Nexus AI Systems",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win",
+    "build:dir": "electron-builder --win --dir"
+  },
+  "dependencies": {
+    "electron-log": "^5.1.0",
+    "electron-store": "^8.2.0"
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.0"
+  }
 }

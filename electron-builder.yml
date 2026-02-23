@@ -7,16 +7,6 @@ directories:
   buildResources: build
 
 asar: true
-asarUnpack:
-  - "node_modules/steamworks-ffi-node/**"
-  - "node_modules/ffi-napi/**"
-  - "node_modules/ref-napi/**"
-
-extraResources:
-  - from: "steamworks_sdk"
-    to: "steamworks_sdk"
-    filter:
-      - "**/*"
 
 win:
   target:
@@ -27,7 +17,11 @@ nsis:
   oneClick: false
   allowToDir: true
   perMachine: false
+  createDesktopShortcut: true
 
 files:
   - "**/*"
-  - "!steamworks_sdk/**"
+  - "!dist/**"
+  - "!*.ts"
+  - "!*.md"
+  - "!.git/**"
