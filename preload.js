@@ -66,7 +66,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return { canLaunch: true, enrichedMods: data.requiredMods || [], launchResult };
   },
 
-  // ─── Stubs: Auth (Phase 2) ─────────────────────────────────────
+  // ─── Local Favorites ───────────────────────────────────────────
+  getFavorites: () => ipcRenderer.invoke('get-favorites'),
+  saveFavorites: (data) => ipcRenderer.invoke('save-favorites', data),
+  getSessionId: () => ipcRenderer.invoke('get-session-id'),
+
+  // ─── Stubs: Auth (not needed for desktop) ─────────────────────
   getAuthToken: async () => null,
   getAuthUser: async () => null,
   openLogin: async () => {},

@@ -185,6 +185,34 @@ ipcMain.handle('open-workshop-pages', async (_event, { workshopIds }) => {
   return { success: true, opened: Math.min(ids.length, 20) };
 });
 
+// ─── IPC: Local Favorites ────────────────────────────────────────
+
+ipcMain.handle('get-favorites', async () => {
+  return {
+    favorites: store.get('favorites', []),
+    recent: store.get('recentServers', []),
+    watchlist: store.get('watchlist', []),
+  };
+});
+
+ipcMain.handle('save-favorites', async (_event, data) => {
+  if (data.favorites !== undefined) store.set('favorites', data.favorites);
+  if (data.recent !== undefined) store.set('recentServers', data.recent);
+  if (data.watchlist !== undefined) store.set('watchlist', data.watchlist);
+  log.info('[Favorites] Saved:', { favorites: (data.favorites || []).length, watchlist: (data.watchlist || []).length });
+  return { success: true };
+});
+
+ipcMain.handle('get-session-id', async () => {
+  let sessionId = store.get('sessionId');
+  if (!sessionId) {
+    sessionId = 'desktop-' + require('crypto').randomUUID();
+    store.set('sessionId', sessionId);
+    log.info('[Session] Generated new sessionId:', sessionId);
+  }
+  return sessionId;
+});
+
 // ─── IPC: Utility ────────────────────────────────────────────────
 
 ipcMain.handle('close-app', () => {
