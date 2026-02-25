@@ -115,8 +115,8 @@ function launchDayZWithMods(settings, ip, port, mods) {
 
     // Build mod paths from all Steam libraries
     const modPaths = [];
+        const libraries = getSteamLibraries(steamPath);
     if (mods && mods.length > 0) {
-      const libraries = getSteamLibraries(steamPath);
       for (const modId of mods) {
         let found = false;
         for (const lib of libraries) {
