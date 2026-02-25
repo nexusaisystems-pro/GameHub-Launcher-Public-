@@ -83,29 +83,40 @@ function getSteamLibraries(steamPath) {
 function launchDayZWithMods(settings, ip, port, mods) {
   return new Promise((resolve) => {
     const steamPath = settings.steamPath;
-    const dayzPath = settings.dayzPath;
 
     if (!steamPath) {
       resolve({ success: false, error: 'Steam path not set. Please configure it in Settings.' });
       return;
     }
 
-    const steamExe = path.join(steamPath, 'steam.exe');
-    if (!fs.existsSync(steamExe)) {
-      resolve({ success: false, error: `Steam not found at: ${steamExe}` });
+    // Resolve DayZ installation directory
+    let dayzDir = settings.dayzPath || null;
+    if (!dayzDir || !fs.existsSync(dayzDir)) {
+      dayzDir = findDayZPath(steamPath);
+    }
+    if (!dayzDir) {
+      resolve({ success: false, error: 'DayZ installation not found. Please set the DayZ path in Settings.' });
       return;
     }
 
-    const gameArgs = [];
-    gameArgs.push(`-connect=${ip}`);
-    if (port) {
-      gameArgs.push(`-port=${port}`);
+    // Prefer DayZ_BE.exe (BattleEye) — all public servers require it.
+    // Launching DayZ_BE.exe directly (with Steam already running) is the
+    // standard approach used by DZSA and other community launchers. It
+    // guarantees mod args are passed straight to the game instead of being
+    // intercepted or dropped by the Steam -applaunch mechanism.
+    const dayzBE  = path.join(dayzDir, 'DayZ_BE.exe');
+    const dayzExe = path.join(dayzDir, 'DayZ.exe');
+    const launchExe = fs.existsSync(dayzBE) ? dayzBE : dayzExe;
+
+    if (!fs.existsSync(launchExe)) {
+      resolve({ success: false, error: `DayZ executable not found in: ${dayzDir}` });
+      return;
     }
 
+    // Build mod paths from all Steam libraries
+    const modPaths = [];
     if (mods && mods.length > 0) {
       const libraries = getSteamLibraries(steamPath);
-      const modPaths = [];
-
       for (const modId of mods) {
         let found = false;
         for (const lib of libraries) {
@@ -120,10 +131,17 @@ function launchDayZWithMods(settings, ip, port, mods) {
           log.warn(`[Launch] Mod ${modId} not found in any Steam library, skipping`);
         }
       }
+    }
 
-      if (modPaths.length > 0) {
-        gameArgs.push(`-mod=${modPaths.join(';')}`);
-      }
+    // Build game arguments
+    const gameArgs = [
+      `-connect=${ip}`,
+    ];
+    if (port) {
+      gameArgs.push(`-port=${port}`);
+    }
+    if (modPaths.length > 0) {
+      gameArgs.push(`-mod=${modPaths.join(';')}`);
     }
 
     const additionalParams = settings.additionalParameters || '';
@@ -132,21 +150,15 @@ function launchDayZWithMods(settings, ip, port, mods) {
       gameArgs.push(...extra.map(arg => arg.replace(/^"(.*)"$/, '$1')));
     }
 
-    // Launch via Steam with -nolauncher to bypass the DayZ launcher UI.
-    // DayZ_BE.exe cannot be spawned directly — it requires Steam as its parent
-    // process to initialise BattleEye correctly, so we always go through Steam.
-    // The -nolauncher flag suppresses the DayZ launcher and passes the args
-    // (-connect, -port, -mod) straight through to the game executable.
-    const launchExe = steamExe;
-    const launchArgs = ['-applaunch', '221100', '-nolauncher', ...gameArgs];
-
     log.info('[Launch] Executable:', launchExe);
-    log.info('[Launch] Arguments:', launchArgs.join(' '));
+    log.info('[Launch] Mods resolved:', modPaths.length, '/', mods ? mods.length : 0);
+    log.info('[Launch] Arguments:', gameArgs.join(' '));
 
     try {
-      const proc = spawn(launchExe, launchArgs, {
+      const proc = spawn(launchExe, gameArgs, {
         detached: true,
         stdio: 'ignore',
+        cwd: dayzDir, // Run from the DayZ directory so relative paths resolve correctly
       });
 
       proc.unref();
@@ -157,7 +169,7 @@ function launchDayZWithMods(settings, ip, port, mods) {
       });
 
       proc.on('spawn', () => {
-        log.info('[Launch] DayZ launched successfully via Steam -nolauncher');
+        log.info('[Launch] DayZ_BE.exe launched with', modPaths.length, 'mods');
         resolve({ success: true });
       });
 
