@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   closeApp: () => ipcRenderer.invoke('close-app'),
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+  openLogFolder: () => ipcRenderer.invoke('open-log-folder'),
 
   // ─── Phase 1: Simplified launch (uses Steam + workshop pages) ──
   launchGame: (data) => ipcRenderer.invoke('join-server', {

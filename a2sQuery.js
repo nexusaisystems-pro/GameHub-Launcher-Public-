@@ -144,18 +144,46 @@ async function queryServerModIds(ip, gamePort) {
   const { rules, port: resolvedPort } = winner;
   log.info(`[A2S] Got rules from ${ip}:${resolvedPort} (${rules.size} rules)`);
 
-  // DayZ stores workshop IDs in the 'modIds' rule (comma-separated)
-  const modIdsRule =
-    rules.get('modIds') ||
-    rules.get('modid') ||
-    rules.get('modIDs') ||
-    rules.get('Modids') ||
-    null;
+  // DayZ stores workshop IDs in a rules key — try known names first, then scan all values
+  const KNOWN_MOD_RULE_NAMES = [
+    'modIds', 'modid', 'modIDs', 'Modids',
+    'Workshop_modids', 'workshop_modids',
+    'DayZ_modids', 'dayz_modids',
+    'Mods', 'mods',
+    'modList', 'ModList',
+    'workshopIds', 'WorkshopIds',
+    'workshop', 'Workshop',
+  ];
+
+  let modIdsRule = null;
+  let foundRuleKey = null;
+
+  for (const name of KNOWN_MOD_RULE_NAMES) {
+    if (rules.has(name)) {
+      modIdsRule = rules.get(name);
+      foundRuleKey = name;
+      break;
+    }
+  }
+
+  // Fallback: scan all rule values for comma-separated workshop ID patterns (6+ digit numbers)
+  if (!modIdsRule) {
+    for (const [key, value] of rules.entries()) {
+      if (/^\d{6,}(,\s*\d{6,})*$/.test(value.trim())) {
+        modIdsRule = value;
+        foundRuleKey = key;
+        log.info(`[A2S] Found workshop IDs via value scan — rule key is: "${key}" (add to KNOWN_MOD_RULE_NAMES)`);
+        break;
+      }
+    }
+  }
 
   if (!modIdsRule) {
-    log.info(`[A2S] No modIds rule found for ${ip} — vanilla or rule name differs`);
+    log.warn(`[A2S] No modIds rule found for ${ip}. Rule keys present: ${[...rules.keys()].join(', ')}`);
     return { success: true, workshopIds: [], port: resolvedPort };
   }
+
+  log.info(`[A2S] Found mod IDs under rule key "${foundRuleKey}" from ${ip}:${resolvedPort}`);
 
   const workshopIds = modIdsRule
     .split(',')

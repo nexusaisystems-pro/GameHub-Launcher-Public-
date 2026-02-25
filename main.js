@@ -237,4 +237,11 @@ ipcMain.handle('get-app-info', async () => {
   };
 });
 
+ipcMain.handle('open-log-folder', async () => {
+  const logPath = log.transports.file.getFile().path;
+  shell.showItemInFolder(logPath);
+  log.info('[Log] Opened log folder for user:', logPath);
+  return { success: true, path: logPath };
+});
+
 log.info('[App] GameHub Launcher Phase 1 initialized');
