@@ -3,11 +3,24 @@ const fs = require('fs');
 const log = require('electron-log');
 const { getSteamLibraries } = require('./steamLauncher');
 
+function readModName(modDir) {
+  const metaPath = path.join(modDir, 'meta.cpp');
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    const content = fs.readFileSync(metaPath, 'utf8');
+    const match = content.match(/name\s*=\s*"([^"]+)"/);
+    return match ? match[1].trim() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function scanInstalledMods(steamPath) {
-  if (!steamPath) return [];
+  if (!steamPath) return { installedIds: [], nameMap: {} };
 
   const libraries = getSteamLibraries(steamPath);
-  const installedIds = new Set();
+  const installedIds = [];
+  const nameMap = {};
 
   for (const lib of libraries) {
     const workshopDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100');
@@ -20,7 +33,9 @@ function scanInstalledMods(steamPath) {
           const modDir = path.join(workshopDir, entry.name);
           const files = fs.readdirSync(modDir);
           if (files.length > 0) {
-            installedIds.add(entry.name);
+            installedIds.push(entry.name);
+            const name = readModName(modDir);
+            if (name) nameMap[entry.name] = name;
           }
         }
       }
@@ -29,12 +44,13 @@ function scanInstalledMods(steamPath) {
     }
   }
 
-  log.info(`[ModCheck] Found ${installedIds.size} installed DayZ mods`);
-  return Array.from(installedIds);
+  log.info(`[ModCheck] Found ${installedIds.length} installed DayZ mods`);
+  return { installedIds, nameMap };
 }
 
 function checkMods(requiredIds, steamPath) {
-  const installed = new Set(scanInstalledMods(steamPath));
+  const { installedIds: allInstalled, nameMap } = scanInstalledMods(steamPath);
+  const installed = new Set(allInstalled);
 
   const installedIds = [];
   const missingIds = [];
@@ -49,7 +65,7 @@ function checkMods(requiredIds, steamPath) {
   }
 
   log.info(`[ModCheck] Required: ${requiredIds.length}, Installed: ${installedIds.length}, Missing: ${missingIds.length}`);
-  return { installedIds, missingIds };
+  return { installedIds, missingIds, nameMap };
 }
 
 module.exports = {

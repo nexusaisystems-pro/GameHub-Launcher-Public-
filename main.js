@@ -159,7 +159,8 @@ ipcMain.handle('check-mods', async (_event, { requiredModIds }) => {
 ipcMain.handle('get-installed-mods', async () => {
   const steamPath = store.get('steamPath');
   if (!steamPath) return [];
-  return scanInstalledMods(steamPath);
+  const { installedIds } = scanInstalledMods(steamPath);
+  return installedIds;
 });
 
 // ─── IPC: Direct A2S Query ───────────────────────────────────────

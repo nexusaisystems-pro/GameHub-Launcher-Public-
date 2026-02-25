@@ -133,7 +133,7 @@ function launchDayZWithMods(settings, ip, port, mods) {
       }
     }
 
-    // Build game arguments
+    // Build game arguments (matching community launcher conventions)
     const gameArgs = [
       `-connect=${ip}`,
     ];
@@ -143,6 +143,11 @@ function launchDayZWithMods(settings, ip, port, mods) {
     if (modPaths.length > 0) {
       gameArgs.push(`-mod=${modPaths.join(';')}`);
     }
+    // Standard flags used by all community DayZ launchers:
+    // -world=empty  — skips loading the main menu world, connects faster
+    // -nosplash     — skips Bohemia Interactive splash screen
+    // -nolauncher   — tells DayZ not to re-invoke the Steam launcher
+    gameArgs.push('-world=empty', '-nosplash', '-nolauncher');
 
     const additionalParams = settings.additionalParameters || '';
     if (additionalParams.trim()) {
