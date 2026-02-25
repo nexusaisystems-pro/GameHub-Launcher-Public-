@@ -132,13 +132,39 @@ function launchDayZWithMods(settings, ip, port, mods) {
       gameArgs.push(...extra.map(arg => arg.replace(/^"(.*)"$/, '$1')));
     }
 
-    const launchArgs = ['-applaunch', '221100', ...gameArgs];
+    // Prefer launching DayZ_BE.exe directly so the DayZ launcher UI is bypassed
+    // and the -connect / -port args are passed straight to the game.
+    // Fall back to steam -applaunch only when the DayZ path is unknown.
+    const dayzBEExe = dayzPath ? path.join(dayzPath, 'DayZ_BE.exe') : null;
+    const dayzExe   = dayzPath ? path.join(dayzPath, 'DayZ.exe')    : null;
 
-    log.info('[Launch] Steam exe:', steamExe);
+    let exePath = null;
+    if (dayzBEExe && fs.existsSync(dayzBEExe)) {
+      exePath = dayzBEExe;
+    } else if (dayzExe && fs.existsSync(dayzExe)) {
+      exePath = dayzExe;
+    }
+
+    let launchExe;
+    let launchArgs;
+
+    if (exePath) {
+      // Direct launch — bypasses the DayZ launcher UI entirely
+      launchExe = exePath;
+      launchArgs = gameArgs;
+      log.info('[Launch] Direct DayZ exe:', exePath);
+    } else {
+      // Fallback: ask Steam to applaunch — will open the DayZ launcher UI
+      log.warn('[Launch] DayZ exe not found, falling back to steam -applaunch (server connect may not work)');
+      launchExe = steamExe;
+      launchArgs = ['-applaunch', '221100', ...gameArgs];
+    }
+
+    log.info('[Launch] Executable:', launchExe);
     log.info('[Launch] Arguments:', launchArgs.join(' '));
 
     try {
-      const proc = spawn(steamExe, launchArgs, {
+      const proc = spawn(launchExe, launchArgs, {
         detached: true,
         stdio: 'ignore',
       });
@@ -151,12 +177,12 @@ function launchDayZWithMods(settings, ip, port, mods) {
       });
 
       proc.on('spawn', () => {
-        log.info('[Launch] DayZ launch command sent to Steam successfully');
-        resolve({ success: true });
+        log.info('[Launch] DayZ launched successfully');
+        resolve({ success: true, directLaunch: !!exePath });
       });
 
       setTimeout(() => {
-        resolve({ success: true, warning: 'Launch command sent (no confirmation received)' });
+        resolve({ success: true, warning: 'Launch command sent (no confirmation received)', directLaunch: !!exePath });
       }, 5000);
     } catch (err) {
       log.error('[Launch] Exception:', err.message);
