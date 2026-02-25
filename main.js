@@ -5,6 +5,7 @@ const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods } = require('./steamLauncher');
 const { checkMods, scanInstalledMods } = require('./modChecker');
+const { queryServerModIds } = require('./a2sQuery');
 
 log.transports.file.level = 'info';
 console.log = log.log.bind(log);
@@ -159,6 +160,14 @@ ipcMain.handle('get-installed-mods', async () => {
   const steamPath = store.get('steamPath');
   if (!steamPath) return [];
   return scanInstalledMods(steamPath);
+});
+
+// ─── IPC: Direct A2S Query ───────────────────────────────────────
+
+ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
+  const gamePort = parseInt(port) || 2302;
+  log.info(`[A2S] Direct query request: ${ip}:${gamePort}`);
+  return queryServerModIds(ip, gamePort);
 });
 
 // ─── IPC: Launch Game ────────────────────────────────────────────

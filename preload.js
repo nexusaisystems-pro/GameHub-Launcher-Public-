@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   checkMods: (data) => ipcRenderer.invoke('check-mods', data),
   getInstalledMods: () => ipcRenderer.invoke('get-installed-mods'),
+  queryServerMods: (data) => ipcRenderer.invoke('query-server-mods', data),
 
   joinServer: (data) => ipcRenderer.invoke('join-server', data),
 
