@@ -22,7 +22,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getInstalledMods: () => ipcRenderer.invoke('get-installed-mods'),
   queryServerMods: (data) => ipcRenderer.invoke('query-server-mods', data),
 
-  joinServer: (data) => ipcRenderer.invoke('join-server', data),
+  joinServer: (data) => ipcRenderer.invoke('join-server', {
+    ...data,
+    mods: (data.mods || []).map(m =>
+      typeof m === 'string' ? m : String(m.workshopId || m.steamWorkshopId || m.id || '')
+    ).filter(id => id && id !== 'undefined' && id !== '[object Object]'),
+  }),
 
   openWorkshopPages: (data) => ipcRenderer.invoke('open-workshop-pages', data),
 
@@ -33,7 +38,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   launchGame: (data) => ipcRenderer.invoke('join-server', {
     ip: data.serverAddress?.split(':')[0],
     port: data.serverAddress?.split(':')[1],
-    mods: data.requiredMods || [],
+    mods: (data.requiredMods || []).map(m =>
+      typeof m === 'string' ? m : String(m.workshopId || m.steamWorkshopId || m.id || '')
+    ).filter(id => id && id !== 'undefined' && id !== '[object Object]'),
   }),
   verifyLaunchReady: async (data) => {
     const result = await ipcRenderer.invoke('check-mods', {
@@ -62,7 +69,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
     const [ip, port] = (data.serverAddress || '').split(':');
     const launchResult = await ipcRenderer.invoke('join-server', {
-      ip, port, mods: data.requiredMods || [],
+      ip, port,
+      mods: (data.requiredMods || []).map(m =>
+        typeof m === 'string' ? m : String(m.workshopId || m.steamWorkshopId || m.id || '')
+      ).filter(id => id && id !== 'undefined' && id !== '[object Object]'),
     });
     return { canLaunch: true, enrichedMods: data.requiredMods || [], launchResult };
   },

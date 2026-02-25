@@ -151,7 +151,23 @@ function launchDayZWithMods(settings, ip, port, mods) {
     }
 
     log.info('[Launch] Executable:', launchExe);
-    log.info('[Launch] Mods resolved:', modPaths.length, '/', mods ? mods.length : 0);
+    log.info('[Launch] Steam libraries checked:', libraries);
+    log.info('[Launch] Mods resolved:', modPaths.length, 'of', mods ? mods.length : 0, 'requested');
+    if (mods && mods.length > 0 && modPaths.length < mods.length) {
+      const unresolved = mods.filter(id => !modPaths.some(p => p.endsWith(String(id))));
+      log.warn('[Launch] Unresolved mod IDs (not found on disk):', unresolved);
+    }
+    if (mods && mods.length > 0 && modPaths.length === 0) {
+      log.error('[Launch] BLOCKED: mods were requested but none resolved to valid paths on disk.');
+      log.error('[Launch] Requested mod IDs:', mods);
+      return resolve({
+        success: false,
+        error: `None of the ${mods.length} required mod${mods.length !== 1 ? 's' : ''} could be found on disk.\n` +
+               `Checked ${libraries.length} Steam librar${libraries.length === 1 ? 'y' : 'ies'}:\n` +
+               libraries.join('\n') + '\n\n' +
+               `Verify your Steam path is correct in Settings.`,
+      });
+    }
     log.info('[Launch] Arguments:', gameArgs.join(' '));
 
     try {
