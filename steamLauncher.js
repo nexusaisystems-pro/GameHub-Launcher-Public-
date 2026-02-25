@@ -132,33 +132,13 @@ function launchDayZWithMods(settings, ip, port, mods) {
       gameArgs.push(...extra.map(arg => arg.replace(/^"(.*)"$/, '$1')));
     }
 
-    // Prefer launching DayZ_BE.exe directly so the DayZ launcher UI is bypassed
-    // and the -connect / -port args are passed straight to the game.
-    // Fall back to steam -applaunch only when the DayZ path is unknown.
-    const dayzBEExe = dayzPath ? path.join(dayzPath, 'DayZ_BE.exe') : null;
-    const dayzExe   = dayzPath ? path.join(dayzPath, 'DayZ.exe')    : null;
-
-    let exePath = null;
-    if (dayzBEExe && fs.existsSync(dayzBEExe)) {
-      exePath = dayzBEExe;
-    } else if (dayzExe && fs.existsSync(dayzExe)) {
-      exePath = dayzExe;
-    }
-
-    let launchExe;
-    let launchArgs;
-
-    if (exePath) {
-      // Direct launch — bypasses the DayZ launcher UI entirely
-      launchExe = exePath;
-      launchArgs = gameArgs;
-      log.info('[Launch] Direct DayZ exe:', exePath);
-    } else {
-      // Fallback: ask Steam to applaunch — will open the DayZ launcher UI
-      log.warn('[Launch] DayZ exe not found, falling back to steam -applaunch (server connect may not work)');
-      launchExe = steamExe;
-      launchArgs = ['-applaunch', '221100', ...gameArgs];
-    }
+    // Launch via Steam with -nolauncher to bypass the DayZ launcher UI.
+    // DayZ_BE.exe cannot be spawned directly — it requires Steam as its parent
+    // process to initialise BattleEye correctly, so we always go through Steam.
+    // The -nolauncher flag suppresses the DayZ launcher and passes the args
+    // (-connect, -port, -mod) straight through to the game executable.
+    const launchExe = steamExe;
+    const launchArgs = ['-applaunch', '221100', '-nolauncher', ...gameArgs];
 
     log.info('[Launch] Executable:', launchExe);
     log.info('[Launch] Arguments:', launchArgs.join(' '));
@@ -177,12 +157,12 @@ function launchDayZWithMods(settings, ip, port, mods) {
       });
 
       proc.on('spawn', () => {
-        log.info('[Launch] DayZ launched successfully');
-        resolve({ success: true, directLaunch: !!exePath });
+        log.info('[Launch] DayZ launched successfully via Steam -nolauncher');
+        resolve({ success: true });
       });
 
       setTimeout(() => {
-        resolve({ success: true, warning: 'Launch command sent (no confirmation received)', directLaunch: !!exePath });
+        resolve({ success: true, warning: 'Launch command sent (no confirmation received)' });
       }, 5000);
     } catch (err) {
       log.error('[Launch] Exception:', err.message);
