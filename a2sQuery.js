@@ -1,4 +1,5 @@
 const dgram = require('dgram');
+const https = require('https');
 const log = require('electron-log');
 
 const A2S_RULES_REQUEST = Buffer.from([
@@ -6,6 +7,11 @@ const A2S_RULES_REQUEST = Buffer.from([
   0x56,
   0xFF, 0xFF, 0xFF, 0xFF,
 ]);
+
+// ─── In-memory DZSA cache ─────────────────────────────────────────────────────
+// Key: "ip:queryPort", value: { workshopIds: string[], timestamp: number }
+const dzsaCache = new Map();
+const DZSA_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function rawA2SRulesQuery(ip, queryPort, timeoutMs = 3000) {
   return new Promise((resolve, reject) => {
@@ -80,7 +86,6 @@ function rawA2SRulesQuery(ip, queryPort, timeoutMs = 3000) {
 }
 
 function parseRulesResponse(buf) {
-  // buf[0..4] = header + type (already checked)
   let offset = 5;
 
   if (offset + 2 > buf.length) throw new Error('Rules response too short for count');
@@ -93,7 +98,7 @@ function parseRulesResponse(buf) {
     const start = offset;
     while (offset < buf.length && buf[offset] !== 0) offset++;
     const str = buf.toString('utf8', start, offset);
-    offset++; // consume null terminator
+    offset++;
     return str;
   }
 
@@ -110,6 +115,116 @@ async function tryQueryPort(ip, queryPort, timeoutMs) {
   const rules = await rawA2SRulesQuery(ip, queryPort, timeoutMs);
   return { rules, port: queryPort };
 }
+
+// ─── DZSA API fallback ────────────────────────────────────────────────────────
+
+function fetchDzsaJson(url, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('DZSA request timed out')), timeoutMs);
+    const req = https.get(url, {
+      headers: {
+        'User-Agent': 'GameHubLauncher/1.0',
+        'Accept': 'application/json',
+      },
+    }, (res) => {
+      if (res.statusCode !== 200) {
+        clearTimeout(timer);
+        reject(new Error(`DZSA HTTP ${res.statusCode}`));
+        return;
+      }
+      let raw = '';
+      res.on('data', chunk => { raw += chunk; });
+      res.on('end', () => {
+        clearTimeout(timer);
+        try { resolve(JSON.parse(raw)); }
+        catch (e) { reject(new Error('DZSA JSON parse error')); }
+      });
+    });
+    req.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+let _dzsaShapeLogged = false;
+
+function extractDzsaWorkshopIds(data) {
+  if (!_dzsaShapeLogged) {
+    log.info('[DZSA] Response shape:', JSON.stringify(data).slice(0, 300));
+    _dzsaShapeLogged = true;
+  }
+
+  // Handle various known DZSA response shapes
+  const mods =
+    data?.result?.mods ||
+    data?.mods ||
+    data?.result?.modList ||
+    data?.modList ||
+    [];
+
+  const ids = [];
+  for (const mod of mods) {
+    const id =
+      mod?.workshopId ||
+      mod?.workshopID ||
+      mod?.steamWorkshopId ||
+      mod?.steamWorkshopID ||
+      mod?.id ||
+      null;
+    if (id) ids.push(String(id));
+  }
+
+  // Fallback: DZSA sometimes returns a flat comma-separated string
+  if (ids.length === 0) {
+    const raw =
+      data?.result?.mods ||
+      data?.result?.modIds ||
+      data?.modIds ||
+      null;
+    if (typeof raw === 'string') {
+      raw.split(',').map(s => s.trim()).filter(s => /^\d+$/.test(s)).forEach(id => ids.push(id));
+    }
+  }
+
+  return ids;
+}
+
+async function tryDzsaPort(ip, queryPort) {
+  const cacheKey = `${ip}:${queryPort}`;
+  const cached = dzsaCache.get(cacheKey);
+  if (cached && (Date.now() - cached.timestamp) < DZSA_CACHE_TTL_MS) {
+    log.info(`[DZSA] Cache hit for ${ip}:${queryPort} (${cached.workshopIds.length} mods)`);
+    return { workshopIds: cached.workshopIds, port: queryPort, fromCache: true };
+  }
+
+  const url = `https://dayzsalauncher.com/api/v1/query/${ip}/${queryPort}`;
+  const data = await fetchDzsaJson(url, 5000);
+  const workshopIds = extractDzsaWorkshopIds(data);
+
+  dzsaCache.set(cacheKey, { workshopIds, timestamp: Date.now() });
+  return { workshopIds, port: queryPort };
+}
+
+async function queryDzsaFallback(ip, candidatePorts) {
+  const probes = candidatePorts.map(qp =>
+    tryDzsaPort(ip, qp).catch(err => {
+      log.warn(`[DZSA] Port ${qp} failed for ${ip}: ${err.message}`);
+      throw { port: qp, error: err.message };
+    })
+  );
+
+  let winner;
+  try {
+    winner = await Promise.any(probes);
+  } catch (_) {
+    log.warn(`[DZSA] All ports failed for ${ip}`);
+    return null;
+  }
+
+  const { workshopIds, port } = winner;
+  log.info(`[DZSA] Got mod list from ${ip}:${port} (${workshopIds.length} mods)`);
+  return { workshopIds, port };
+}
+
+// ─── Main export ──────────────────────────────────────────────────────────────
 
 async function queryServerModIds(ip, gamePort) {
   const port = parseInt(gamePort) || 2302;
@@ -138,13 +253,27 @@ async function queryServerModIds(ip, gamePort) {
       ? aggErr.errors.map(e => e?.error || String(e)).join('; ')
       : 'All ports failed';
     log.warn(`[A2S] All ports failed for ${ip}: ${errors}`);
-    return { success: false, workshopIds: [], error: `No A2S response from ${ip} (tried: ${candidatePorts.join(', ')})` };
+
+    // ── DZSA fallback ──────────────────────────────────────────────────────────
+    log.info(`[DZSA] Trying DZSA API fallback for ${ip}...`);
+    const dzsa = await queryDzsaFallback(ip, candidatePorts);
+
+    if (dzsa && dzsa.workshopIds.length > 0) {
+      return { success: true, workshopIds: dzsa.workshopIds, port: dzsa.port, source: 'dzsa' };
+    }
+
+    // Both A2S and DZSA failed — return graceful failure so caller shows "Go to Steam" UI
+    return {
+      success: false,
+      workshopIds: [],
+      error: `No mod data available for ${ip} (A2S timeout, DZSA unavailable)`,
+      source: 'none',
+    };
   }
 
   const { rules, port: resolvedPort } = winner;
   log.info(`[A2S] Got rules from ${ip}:${resolvedPort} (${rules.size} rules)`);
 
-  // DayZ stores workshop IDs in a rules key — try known names first, then scan all values
   const KNOWN_MOD_RULE_NAMES = [
     'modIds', 'modid', 'modIDs', 'Modids',
     'Workshop_modids', 'workshop_modids',
@@ -166,7 +295,6 @@ async function queryServerModIds(ip, gamePort) {
     }
   }
 
-  // Fallback: scan all rule values for comma-separated workshop ID patterns (6+ digit numbers)
   if (!modIdsRule) {
     for (const [key, value] of rules.entries()) {
       if (/^\d{6,}(,\s*\d{6,})*$/.test(value.trim())) {
@@ -180,7 +308,7 @@ async function queryServerModIds(ip, gamePort) {
 
   if (!modIdsRule) {
     log.warn(`[A2S] No modIds rule found for ${ip}. Rule keys present: ${[...rules.keys()].join(', ')}`);
-    return { success: true, workshopIds: [], port: resolvedPort };
+    return { success: true, workshopIds: [], port: resolvedPort, source: 'a2s' };
   }
 
   log.info(`[A2S] Found mod IDs under rule key "${foundRuleKey}" from ${ip}:${resolvedPort}`);
@@ -191,7 +319,7 @@ async function queryServerModIds(ip, gamePort) {
     .filter(id => /^\d+$/.test(id));
 
   log.info(`[A2S] Parsed ${workshopIds.length} workshop IDs from ${ip}:${resolvedPort}`);
-  return { success: true, workshopIds, port: resolvedPort };
+  return { success: true, workshopIds, port: resolvedPort, source: 'a2s' };
 }
 
 module.exports = { queryServerModIds };

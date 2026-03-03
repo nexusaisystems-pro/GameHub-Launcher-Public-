@@ -141,9 +141,11 @@ app.whenReady().then(() => {
     steamClient = steamworks.init(221100);
     log.info('[Steamworks] Initialized successfully');
     // CRITICAL: runCallbacks must be called on an interval or downloads never progress.
-    // Method location varies between builds — guard both instance and module.
-    const runCb = steamClient.runCallbacks?.bind(steamClient)
-      || steamworks.runCallbacks?.bind(steamworks);
+    // Location varies by steamworks.js build — try all known forms (instance, module, re-require).
+    const runCb =
+      (typeof steamClient.runCallbacks === 'function' ? () => steamClient.runCallbacks() : null) ||
+      (typeof steamworks.runCallbacks === 'function' ? () => steamworks.runCallbacks() : null) ||
+      (typeof require('steamworks.js').runCallbacks === 'function' ? () => require('steamworks.js').runCallbacks() : null);
     if (runCb) {
       setInterval(() => { try { runCb(); } catch (e) {} }, 1000);
       log.info('[Steamworks] runCallbacks loop started (1s)');
