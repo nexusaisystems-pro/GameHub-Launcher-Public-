@@ -289,14 +289,15 @@ ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
   log.info('[Subscribe] steamClient.workshop methods:', workshopKeys.join(', '));
 
   // Try known method names in order — steamworks.js varies by version
+  // 'subscribe' is the correct name in current builds; 'subscribeItem' was used in older builds
   const trySubscribe = (bigId) => {
-    if (typeof steamClient.workshop.subscribeItem === 'function') {
-      steamClient.workshop.subscribeItem(bigId);
-      return 'subscribeItem';
-    }
     if (typeof steamClient.workshop.subscribe === 'function') {
       steamClient.workshop.subscribe(bigId);
       return 'subscribe';
+    }
+    if (typeof steamClient.workshop.subscribeItem === 'function') {
+      steamClient.workshop.subscribeItem(bigId);
+      return 'subscribeItem';
     }
     if (typeof steamClient.workshop.ugcSubscribeItem === 'function') {
       steamClient.workshop.ugcSubscribeItem(bigId);
@@ -360,10 +361,15 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
 
     try {
       const bigId = BigInt(modId);
-      const state = steamClient.workshop.getItemState(bigId);
 
-      // getItemDownloadInfo THROWS (does not return null) for non-downloading mods
-      try { dlInfo = steamClient.workshop.getItemDownloadInfo(bigId); } catch (_) {}
+      // 'state' is the correct method in current builds; 'getItemState' was used in older builds
+      const getState = steamClient.workshop.state ?? steamClient.workshop.getItemState;
+      const state = getState.call(steamClient.workshop, bigId);
+
+      // 'downloadInfo' is the correct method in current builds; falls back to 'getItemDownloadInfo'
+      // Both THROW (not return null) for non-downloading mods — always wrap in try/catch
+      const getDlInfo = steamClient.workshop.downloadInfo ?? steamClient.workshop.getItemDownloadInfo;
+      try { dlInfo = getDlInfo.call(steamClient.workshop, bigId); } catch (_) {}
 
       // Check downloading (8) BEFORE installed (4):
       // a mod being updated simultaneously has both flags set
