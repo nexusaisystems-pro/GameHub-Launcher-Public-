@@ -363,6 +363,8 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
 
       // Extract printable runs of ≥ 4 chars (ASCII + common Western Unicode)
       const printable = displaySection.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
+      log.info('[A2S] Pattern C display section raw (first 200):', JSON.stringify(displaySection.substring(0, 200)));
+      log.info('[A2S] Pattern C display names extracted:', printable);
 
       // Filter out URLs, Discord links, and description prose
       const candidates = printable.filter(s =>
@@ -384,7 +386,12 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
           junctionMap[name.toLowerCase()] ||
           junctionMap[('@' + name).toLowerCase()] ||
           junctionMap[normalise(name)];
-        if (id) resolved.add(id);
+        if (id) {
+          log.info(`[A2S] Pattern C resolved: "${name}" → ${id}`);
+          resolved.add(id);
+        } else {
+          log.info(`[A2S] Pattern C unresolved: "${name}"`);
+        }
       }
 
       if (resolved.size > 0) {
