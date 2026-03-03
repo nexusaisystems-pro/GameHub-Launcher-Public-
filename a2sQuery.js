@@ -398,7 +398,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
     }
   }
 
-  // ── Pick winner: DZSA wins on tie (it's the authoritative source) ──────────
+  // ── Pick winner: DZSA is authoritative when available, A2S is the safety net ─
   const dzsaWorkshopIds = dzsaResult?.workshopIds ?? [];
   const a2sCount  = a2sWorkshopIds.length;
   const dzsaCount = dzsaWorkshopIds.length;
@@ -413,10 +413,9 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
     };
   }
 
-  const preferDzsa = dzsaCount >= a2sCount;
-  const workshopIds = preferDzsa ? dzsaWorkshopIds : a2sWorkshopIds;
-  const source      = preferDzsa ? (dzsaCount > a2sCount ? 'dzsa-preferred' : 'dzsa') : 'a2s';
-  const finalPort   = preferDzsa ? (dzsaResult?.port ?? candidatePorts[0]) : (a2sPort ?? candidatePorts[0]);
+  const workshopIds = dzsaCount > 0 ? dzsaWorkshopIds : a2sWorkshopIds;
+  const source      = dzsaCount > 0 ? 'dzsa' : 'a2s';
+  const finalPort   = dzsaCount > 0 ? (dzsaResult?.port ?? candidatePorts[0]) : (a2sPort ?? candidatePorts[0]);
 
   log.info(`[A2S] Parallel result — A2S: ${a2sCount} mods, DZSA: ${dzsaCount} mods → using ${source}`);
 
