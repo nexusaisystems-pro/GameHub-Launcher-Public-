@@ -300,6 +300,7 @@ async function queryServerModIds(ip, gamePort) {
     }
   }
 
+  // Existing scan: value looks like comma-separated IDs
   if (!modIdsRule) {
     for (const [key, value] of rules.entries()) {
       if (/^\d{6,}(,\s*\d{6,})*$/.test(value.trim())) {
@@ -311,8 +312,42 @@ async function queryServerModIds(ip, gamePort) {
     }
   }
 
+  // Pattern A: rule KEY itself is a workshop ID (numeric key = mod ID, value = version/1)
+  if (!modIdsRule) {
+    const numericKeys = [...rules.keys()].map(k => k.trim()).filter(k => /^\d{7,10}$/.test(k));
+    if (numericKeys.length > 0) {
+      modIdsRule = numericKeys.join(',');
+      foundRuleKey = '(numeric keys)';
+      log.info(`[A2S] Found ${numericKeys.length} workshop IDs as rule KEYS for ${ip}`);
+    }
+  }
+
+  // Pattern B: value of an unrecognised-key rule is semicolon/comma-separated IDs
+  const KNOWN_SERVER_RULE_KEYS = new Set([
+    'allowedBuild', 'clientPort', 'dedicated', 'island', 'language',
+    'platform', 'requiredBuild', 'requiredVersion', 'timeLeft',
+    ...KNOWN_MOD_RULE_NAMES,
+  ]);
+  if (!modIdsRule) {
+    for (const [key, value] of rules.entries()) {
+      if (KNOWN_SERVER_RULE_KEYS.has(key.trim())) continue;
+      const parts = value.split(/[;,]/).map(v => v.trim()).filter(v => /^\d{7,10}$/.test(v));
+      if (parts.length >= 2) {
+        modIdsRule = parts.join(',');
+        foundRuleKey = key;
+        log.info(`[A2S] Found ${parts.length} workshop IDs as encoded rule value (key hex: "${Buffer.from(key).toString('hex')}") for ${ip}`);
+        break;
+      }
+    }
+  }
+
   if (!modIdsRule) {
     log.warn(`[A2S] No modIds rule found for ${ip}. Rule keys present: ${[...rules.keys()].join(', ')}`);
+    // Hex-dump all unrecognised rules so we can see invisible/special-char keys and their values
+    for (const [key, value] of rules.entries()) {
+      if (KNOWN_SERVER_RULE_KEYS.has(key.trim())) continue;
+      log.warn(`[A2S] Unknown rule — key hex: "${Buffer.from(key).toString('hex')}" → value: "${value}"`);
+    }
     return { success: true, workshopIds: [], port: resolvedPort, source: 'a2s' };
   }
 
