@@ -442,7 +442,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
       const chunks = [];
       for (const [key, value] of rules.entries()) {
         const buf = Buffer.from(key, 'binary');
-        if (buf.length === 2 && (buf[1] === 0x0a || buf[1] === 0x09) && buf[0] >= 0x01 && buf[0] <= 0x1f) {
+        if (buf.length === 2 && (buf[1] === 0x0a || buf[1] === 0x09 || buf[1] === 0x07) && buf[0] >= 0x01 && buf[0] <= 0x1f) {
           chunks.push({ idx: buf[0], value });
         }
       }
