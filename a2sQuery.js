@@ -357,8 +357,12 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
       chunks.sort((a, b) => a.idx - b.idx);
       const blob = chunks.map(c => c.value).join('');
 
+      // Split at the first tab — everything before it is mod display names,
+      // everything after is Steam author/creator short tags which fuzzy-match wrong mods
+      const displaySection = blob.split('\t')[0];
+
       // Extract printable runs of ≥ 4 chars (ASCII + common Western Unicode)
-      const printable = blob.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
+      const printable = displaySection.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
 
       // Filter out URLs, Discord links, and description prose
       const candidates = printable.filter(s =>
@@ -386,7 +390,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
       if (resolved.size > 0) {
         modIdsRule = [...resolved].join(',');
         foundRuleKey = '(binary chunks)';
-        log.info(`[A2S] Pattern C: found ${chunks.length} chunks, extracted ${candidates.length} names, resolved ${resolved.size} workshop IDs for ${ip}`);
+        log.info(`[A2S] Pattern C: found ${chunks.length} chunks, display section ${displaySection.length} chars, extracted ${candidates.length} names, resolved ${resolved.size} workshop IDs for ${ip}`);
       } else if (candidates.length > 0) {
         log.warn(`[A2S] Pattern C: extracted names (unresolved): ${candidates.slice(0, 20).map(s => `"${s}"`).join(', ')}`);
       }
