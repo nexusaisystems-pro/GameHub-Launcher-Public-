@@ -140,12 +140,27 @@ app.whenReady().then(() => {
     const steamworks = require('steamworks.js');
     steamClient = steamworks.init(221100);
     log.info('[Steamworks] Initialized successfully');
+
+    // One-time API surface dump — helps locate runCallbacks if it moves between versions.
+    try {
+      const swKeys = Object.getOwnPropertyNames(steamworks).join(', ');
+      const scOwnKeys = Object.getOwnPropertyNames(steamClient).join(', ');
+      const scProtoKeys = Object.getOwnPropertyNames(Object.getPrototypeOf(steamClient) || {}).join(', ');
+      log.info(`[Steamworks] module keys: ${swKeys}`);
+      log.info(`[Steamworks] client own keys: ${scOwnKeys}`);
+      log.info(`[Steamworks] client proto keys: ${scProtoKeys}`);
+    } catch (e) {
+      log.info('[Steamworks] API surface dump failed:', e.message);
+    }
+
     // CRITICAL: runCallbacks must be called on an interval or downloads never progress.
     // typeof is unreliable on NAPI native bindings in packaged Electron — use try-catch probe.
     const candidates = [
-      ['steamClient.runCallbacks',    () => steamClient.runCallbacks()],
-      ['steamworks.runCallbacks',     () => steamworks.runCallbacks()],
-      ['require steamworks.js',       () => require('steamworks.js').runCallbacks()],
+      ['steamClient.runCallbacks',        () => steamClient.runCallbacks()],
+      ['steamworks.runCallbacks',         () => steamworks.runCallbacks()],
+      ['require steamworks.js',           () => require('steamworks.js').runCallbacks()],
+      ['steamClient.callback.run',        () => steamClient.callback.run()],
+      ['steamworks.SteamApi.runCallbacks',() => steamworks.SteamApi.runCallbacks()],
     ];
     let runCbFn = null;
     for (const [label, probe] of candidates) {
