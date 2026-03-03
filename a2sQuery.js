@@ -231,7 +231,7 @@ async function queryDzsaFallback(ip, candidatePorts) {
 
 // ─── Main export ──────────────────────────────────────────────────────────────
 
-async function queryServerModIds(ip, gamePort) {
+async function queryServerModIds(ip, gamePort, junctionMap = {}) {
   const port = parseInt(gamePort) || 2302;
 
   const candidatePorts = [...new Set([
@@ -337,6 +337,58 @@ async function queryServerModIds(ip, gamePort) {
         foundRuleKey = key;
         log.info(`[A2S] Found ${parts.length} workshop IDs as encoded rule value (key hex: "${Buffer.from(key).toString('hex')}") for ${ip}`);
         break;
+      }
+    }
+  }
+
+  // Pattern C: binary-chunked blob (e.g. keys \x01\x0a…\x0a\x0a)
+  // The official DayZ server packs mod names + folder names into 10 rule slots
+  // Key is 2 bytes: byte[0] = chunk index (1–31), byte[1] = 0x0a (newline)
+  if (!modIdsRule && Object.keys(junctionMap).length > 0) {
+    const chunks = [];
+    for (const [key, value] of rules.entries()) {
+      const buf = Buffer.from(key, 'binary');
+      if (buf.length === 2 && buf[1] === 0x0a && buf[0] >= 0x01 && buf[0] <= 0x1f) {
+        chunks.push({ idx: buf[0], value });
+      }
+    }
+
+    if (chunks.length > 0) {
+      chunks.sort((a, b) => a.idx - b.idx);
+      const blob = chunks.map(c => c.value).join('');
+
+      // Extract printable runs of ≥ 4 chars (ASCII + common Western Unicode)
+      const printable = blob.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
+
+      // Filter out URLs, Discord links, and description prose
+      const candidates = printable.filter(s =>
+        s.length <= 60 &&
+        !/^https?:\/\//i.test(s) &&
+        !/discord/i.test(s) &&
+        !/Join the|All settings|per the|creator|Quality of Life|balance/i.test(s)
+      );
+
+      // Normalise helper: strip @/space/_/- and trailing version suffix
+      const normalise = str => str
+        .toLowerCase()
+        .replace(/[@\s_\-]/g, '')
+        .replace(/v\d+[\d.]*$/i, '');
+
+      const resolved = new Set();
+      for (const name of candidates) {
+        const id =
+          junctionMap[name.toLowerCase()] ||
+          junctionMap[('@' + name).toLowerCase()] ||
+          junctionMap[normalise(name)];
+        if (id) resolved.add(id);
+      }
+
+      if (resolved.size > 0) {
+        modIdsRule = [...resolved].join(',');
+        foundRuleKey = '(binary chunks)';
+        log.info(`[A2S] Pattern C: found ${chunks.length} chunks, extracted ${candidates.length} names, resolved ${resolved.size} workshop IDs for ${ip}`);
+      } else if (candidates.length > 0) {
+        log.warn(`[A2S] Pattern C: extracted names (unresolved): ${candidates.slice(0, 20).map(s => `"${s}"`).join(', ')}`);
       }
     }
   }

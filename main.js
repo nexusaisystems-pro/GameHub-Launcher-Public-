@@ -4,7 +4,7 @@ const fs = require('fs');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods } = require('./steamLauncher');
-const { checkMods, scanInstalledMods } = require('./modChecker');
+const { checkMods, scanInstalledMods, buildJunctionNameMap } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 
 log.transports.file.level = 'info';
@@ -255,7 +255,9 @@ ipcMain.handle('get-installed-mods', async () => {
 ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
   const gamePort = parseInt(port) || 2302;
   log.info(`[A2S] Direct query request: ${ip}:${gamePort}`);
-  return queryServerModIds(ip, gamePort);
+  const steamPath = store.get('steamPath');
+  const junctionMap = steamPath ? buildJunctionNameMap(steamPath) : {};
+  return queryServerModIds(ip, gamePort, junctionMap);
 });
 
 // ─── IPC: Launch Game ────────────────────────────────────────────

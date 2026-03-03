@@ -169,11 +169,15 @@ function checkMods(requiredIds, steamPath) {
   }
 
   log.info(`[ModCheck] Required: ${requiredIds.length}, Installed: ${installedIds.length}, Missing: ${missingIds.length}`);
+  if (missingIds.length > 0) {
+    log.warn(`[ModCheck] Missing mod IDs: ${missingIds.join(', ')}`);
+  }
   // nameMap returned for potential future callers — excluded from IPC response in main.js
   return { installedIds, missingIds, nameMap };
 }
 
 module.exports = {
+  buildJunctionNameMap,
   scanInstalledMods,
   checkMods,
 };
