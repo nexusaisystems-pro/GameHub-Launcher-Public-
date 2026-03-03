@@ -250,179 +250,177 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
     })
   );
 
-  let winner;
-  try {
-    winner = await Promise.any(probes);
-  } catch (aggErr) {
-    const errors = aggErr.errors
-      ? aggErr.errors.map(e => e?.error || String(e)).join('; ')
-      : 'All ports failed';
-    log.warn(`[A2S] All ports failed for ${ip}: ${errors}`);
+  // Run A2S and DZSA in parallel — both always fire regardless of which succeeds first
+  const [a2sSettled, dzsaSettled] = await Promise.allSettled([
+    Promise.any(probes),
+    queryDzsaFallback(ip, candidatePorts),
+  ]);
 
-    // ── DZSA fallback ──────────────────────────────────────────────────────────
-    log.info(`[DZSA] Trying DZSA API fallback for ${ip}...`);
-    const dzsa = await queryDzsaFallback(ip, candidatePorts);
+  const a2sWinner = a2sSettled.status === 'fulfilled' ? a2sSettled.value : null;
+  const dzsaResult = dzsaSettled.status === 'fulfilled' ? dzsaSettled.value : null;
 
-    if (dzsa && dzsa.workshopIds.length > 0) {
-      return { success: true, workshopIds: dzsa.workshopIds, port: dzsa.port, source: 'dzsa' };
+  // ── Parse A2S rules through Pattern A/B/C ─────────────────────────────────
+  let a2sWorkshopIds = [];
+  let a2sPort = null;
+
+  if (a2sWinner) {
+    const { rules, port: resolvedPort } = a2sWinner;
+    a2sPort = resolvedPort;
+    log.info(`[A2S] Got rules from ${ip}:${resolvedPort} (${rules.size} rules)`);
+
+    const KNOWN_MOD_RULE_NAMES = [
+      'modIds', 'modid', 'modIDs', 'Modids',
+      'Workshop_modids', 'workshop_modids',
+      'DayZ_modids', 'dayz_modids',
+      'Mods', 'mods',
+      'modList', 'ModList',
+      'workshopIds', 'WorkshopIds',
+      'workshop', 'Workshop',
+    ];
+
+    let modIdsRule = null;
+    let foundRuleKey = null;
+
+    for (const name of KNOWN_MOD_RULE_NAMES) {
+      if (rules.has(name)) {
+        modIdsRule = rules.get(name);
+        foundRuleKey = name;
+        break;
+      }
     }
 
-    // Both A2S and DZSA failed — return graceful failure so caller shows "Go to Steam" UI
+    // Existing scan: value looks like comma-separated IDs
+    if (!modIdsRule) {
+      for (const [key, value] of rules.entries()) {
+        if (/^\d{6,}(,\s*\d{6,})*$/.test(value.trim())) {
+          modIdsRule = value;
+          foundRuleKey = key;
+          log.info(`[A2S] Found workshop IDs via value scan — rule key is: "${key}" (add to KNOWN_MOD_RULE_NAMES)`);
+          break;
+        }
+      }
+    }
+
+    // Pattern A: rule KEY itself is a workshop ID (numeric key = mod ID, value = version/1)
+    if (!modIdsRule) {
+      const numericKeys = [...rules.keys()].map(k => k.trim()).filter(k => /^\d{7,10}$/.test(k));
+      if (numericKeys.length > 0) {
+        modIdsRule = numericKeys.join(',');
+        foundRuleKey = '(numeric keys)';
+        log.info(`[A2S] Found ${numericKeys.length} workshop IDs as rule KEYS for ${ip}`);
+      }
+    }
+
+    // Pattern B: value of an unrecognised-key rule is semicolon/comma-separated IDs
+    const KNOWN_SERVER_RULE_KEYS = new Set([
+      'allowedBuild', 'clientPort', 'dedicated', 'island', 'language',
+      'platform', 'requiredBuild', 'requiredVersion', 'timeLeft',
+      ...KNOWN_MOD_RULE_NAMES,
+    ]);
+    if (!modIdsRule) {
+      for (const [key, value] of rules.entries()) {
+        if (KNOWN_SERVER_RULE_KEYS.has(key.trim())) continue;
+        const parts = value.split(/[;,]/).map(v => v.trim()).filter(v => /^\d{7,10}$/.test(v));
+        if (parts.length >= 2) {
+          modIdsRule = parts.join(',');
+          foundRuleKey = key;
+          log.info(`[A2S] Found ${parts.length} workshop IDs as encoded rule value (key hex: "${Buffer.from(key).toString('hex')}") for ${ip}`);
+          break;
+        }
+      }
+    }
+
+    // Pattern C: binary-chunked blob (e.g. keys \x01\x0a…\x0a\x0a)
+    // Key is 2 bytes: byte[0] = chunk index (1–31), byte[1] = 0x0a (newline)
+    if (!modIdsRule && Object.keys(junctionMap).length > 0) {
+      const chunks = [];
+      for (const [key, value] of rules.entries()) {
+        const buf = Buffer.from(key, 'binary');
+        if (buf.length === 2 && buf[1] === 0x0a && buf[0] >= 0x01 && buf[0] <= 0x1f) {
+          chunks.push({ idx: buf[0], value });
+        }
+      }
+
+      if (chunks.length > 0) {
+        chunks.sort((a, b) => a.idx - b.idx);
+        const blob = chunks.map(c => c.value).join('');
+
+        // Split at the first tab — everything before is mod display names,
+        // everything after is Steam author/creator tags that fuzzy-match wrong mods
+        const displaySection = blob.split('\t')[0];
+        const printable = displaySection.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
+
+        const candidates = printable.filter(s =>
+          s.length <= 60 &&
+          !/^https?:\/\//i.test(s) &&
+          !/discord/i.test(s) &&
+          !/Join the|All settings|per the|creator|Quality of Life|balance/i.test(s)
+        );
+
+        const normalise = str => str
+          .toLowerCase()
+          .replace(/[@\s_\-]/g, '')
+          .replace(/v\d+[\d.]*$/i, '');
+
+        const resolved = new Set();
+        for (const name of candidates) {
+          const id =
+            junctionMap[name.toLowerCase()] ||
+            junctionMap[('@' + name).toLowerCase()] ||
+            junctionMap[normalise(name)];
+          if (id) resolved.add(id);
+        }
+
+        if (resolved.size > 0) {
+          modIdsRule = [...resolved].join(',');
+          foundRuleKey = '(binary chunks)';
+          log.info(`[A2S] Pattern C: found ${chunks.length} chunks, display section ${displaySection.length} chars, extracted ${candidates.length} names, resolved ${resolved.size} workshop IDs for ${ip}`);
+        } else if (candidates.length > 0) {
+          log.warn(`[A2S] Pattern C: extracted names (unresolved): ${candidates.slice(0, 20).map(s => `"${s}"`).join(', ')}`);
+        }
+      }
+    }
+
+    if (!modIdsRule) {
+      log.warn(`[A2S] No modIds rule found for ${ip}. Rule keys present: ${[...rules.keys()].join(', ')}`);
+      for (const [key, value] of rules.entries()) {
+        if (!new Set(['allowedBuild','clientPort','dedicated','island','language','platform','requiredBuild','requiredVersion','timeLeft']).has(key.trim())) {
+          log.warn(`[A2S] Unknown rule — key hex: "${Buffer.from(key).toString('hex')}" → value: "${value}"`);
+        }
+      }
+    } else {
+      log.info(`[A2S] Found mod IDs under rule key "${foundRuleKey}" from ${ip}:${resolvedPort}`);
+      a2sWorkshopIds = modIdsRule
+        .split(',')
+        .map(id => id.trim())
+        .filter(id => /^\d+$/.test(id));
+      log.info(`[A2S] Parsed ${a2sWorkshopIds.length} workshop IDs from ${ip}:${resolvedPort}`);
+    }
+  }
+
+  // ── Pick winner: DZSA wins on tie (it's the authoritative source) ──────────
+  const dzsaWorkshopIds = dzsaResult?.workshopIds ?? [];
+  const a2sCount  = a2sWorkshopIds.length;
+  const dzsaCount = dzsaWorkshopIds.length;
+
+  if (a2sCount === 0 && dzsaCount === 0) {
+    log.warn(`[A2S] No mod data from A2S or DZSA for ${ip}`);
     return {
       success: false,
       workshopIds: [],
-      error: `No mod data available for ${ip} (A2S timeout, DZSA unavailable)`,
+      error: `No mod data available for ${ip} (A2S and DZSA both returned 0 mods)`,
       source: 'none',
     };
   }
 
-  const { rules, port: resolvedPort } = winner;
-  log.info(`[A2S] Got rules from ${ip}:${resolvedPort} (${rules.size} rules)`);
+  const preferDzsa = dzsaCount >= a2sCount;
+  const workshopIds = preferDzsa ? dzsaWorkshopIds : a2sWorkshopIds;
+  const source      = preferDzsa ? (dzsaCount > a2sCount ? 'dzsa-preferred' : 'dzsa') : 'a2s';
+  const finalPort   = preferDzsa ? (dzsaResult?.port ?? candidatePorts[0]) : (a2sPort ?? candidatePorts[0]);
 
-  const KNOWN_MOD_RULE_NAMES = [
-    'modIds', 'modid', 'modIDs', 'Modids',
-    'Workshop_modids', 'workshop_modids',
-    'DayZ_modids', 'dayz_modids',
-    'Mods', 'mods',
-    'modList', 'ModList',
-    'workshopIds', 'WorkshopIds',
-    'workshop', 'Workshop',
-  ];
+  log.info(`[A2S] Parallel result — A2S: ${a2sCount} mods, DZSA: ${dzsaCount} mods → using ${source}`);
 
-  let modIdsRule = null;
-  let foundRuleKey = null;
-
-  for (const name of KNOWN_MOD_RULE_NAMES) {
-    if (rules.has(name)) {
-      modIdsRule = rules.get(name);
-      foundRuleKey = name;
-      break;
-    }
-  }
-
-  // Existing scan: value looks like comma-separated IDs
-  if (!modIdsRule) {
-    for (const [key, value] of rules.entries()) {
-      if (/^\d{6,}(,\s*\d{6,})*$/.test(value.trim())) {
-        modIdsRule = value;
-        foundRuleKey = key;
-        log.info(`[A2S] Found workshop IDs via value scan — rule key is: "${key}" (add to KNOWN_MOD_RULE_NAMES)`);
-        break;
-      }
-    }
-  }
-
-  // Pattern A: rule KEY itself is a workshop ID (numeric key = mod ID, value = version/1)
-  if (!modIdsRule) {
-    const numericKeys = [...rules.keys()].map(k => k.trim()).filter(k => /^\d{7,10}$/.test(k));
-    if (numericKeys.length > 0) {
-      modIdsRule = numericKeys.join(',');
-      foundRuleKey = '(numeric keys)';
-      log.info(`[A2S] Found ${numericKeys.length} workshop IDs as rule KEYS for ${ip}`);
-    }
-  }
-
-  // Pattern B: value of an unrecognised-key rule is semicolon/comma-separated IDs
-  const KNOWN_SERVER_RULE_KEYS = new Set([
-    'allowedBuild', 'clientPort', 'dedicated', 'island', 'language',
-    'platform', 'requiredBuild', 'requiredVersion', 'timeLeft',
-    ...KNOWN_MOD_RULE_NAMES,
-  ]);
-  if (!modIdsRule) {
-    for (const [key, value] of rules.entries()) {
-      if (KNOWN_SERVER_RULE_KEYS.has(key.trim())) continue;
-      const parts = value.split(/[;,]/).map(v => v.trim()).filter(v => /^\d{7,10}$/.test(v));
-      if (parts.length >= 2) {
-        modIdsRule = parts.join(',');
-        foundRuleKey = key;
-        log.info(`[A2S] Found ${parts.length} workshop IDs as encoded rule value (key hex: "${Buffer.from(key).toString('hex')}") for ${ip}`);
-        break;
-      }
-    }
-  }
-
-  // Pattern C: binary-chunked blob (e.g. keys \x01\x0a…\x0a\x0a)
-  // The official DayZ server packs mod names + folder names into 10 rule slots
-  // Key is 2 bytes: byte[0] = chunk index (1–31), byte[1] = 0x0a (newline)
-  if (!modIdsRule && Object.keys(junctionMap).length > 0) {
-    const chunks = [];
-    for (const [key, value] of rules.entries()) {
-      const buf = Buffer.from(key, 'binary');
-      if (buf.length === 2 && buf[1] === 0x0a && buf[0] >= 0x01 && buf[0] <= 0x1f) {
-        chunks.push({ idx: buf[0], value });
-      }
-    }
-
-    if (chunks.length > 0) {
-      chunks.sort((a, b) => a.idx - b.idx);
-      const blob = chunks.map(c => c.value).join('');
-
-      // Split at the first tab — everything before it is mod display names,
-      // everything after is Steam author/creator short tags which fuzzy-match wrong mods
-      const displaySection = blob.split('\t')[0];
-
-      // Extract printable runs of ≥ 4 chars (ASCII + common Western Unicode)
-      const printable = displaySection.match(/[\x20-\x7e\u0080-\u017e\u2019]{4,}/g) || [];
-      log.info('[A2S] Pattern C display section raw (first 200):', JSON.stringify(displaySection.substring(0, 200)));
-      log.info('[A2S] Pattern C display names extracted:', printable);
-
-      // Filter out URLs, Discord links, and description prose
-      const candidates = printable.filter(s =>
-        s.length <= 60 &&
-        !/^https?:\/\//i.test(s) &&
-        !/discord/i.test(s) &&
-        !/Join the|All settings|per the|creator|Quality of Life|balance/i.test(s)
-      );
-
-      // Normalise helper: strip @/space/_/- and trailing version suffix
-      const normalise = str => str
-        .toLowerCase()
-        .replace(/[@\s_\-]/g, '')
-        .replace(/v\d+[\d.]*$/i, '');
-
-      const resolved = new Set();
-      for (const name of candidates) {
-        const id =
-          junctionMap[name.toLowerCase()] ||
-          junctionMap[('@' + name).toLowerCase()] ||
-          junctionMap[normalise(name)];
-        if (id) {
-          log.info(`[A2S] Pattern C resolved: "${name}" → ${id}`);
-          resolved.add(id);
-        } else {
-          log.info(`[A2S] Pattern C unresolved: "${name}"`);
-        }
-      }
-
-      if (resolved.size > 0) {
-        modIdsRule = [...resolved].join(',');
-        foundRuleKey = '(binary chunks)';
-        log.info(`[A2S] Pattern C: found ${chunks.length} chunks, display section ${displaySection.length} chars, extracted ${candidates.length} names, resolved ${resolved.size} workshop IDs for ${ip}`);
-      } else if (candidates.length > 0) {
-        log.warn(`[A2S] Pattern C: extracted names (unresolved): ${candidates.slice(0, 20).map(s => `"${s}"`).join(', ')}`);
-      }
-    }
-  }
-
-  if (!modIdsRule) {
-    log.warn(`[A2S] No modIds rule found for ${ip}. Rule keys present: ${[...rules.keys()].join(', ')}`);
-    // Hex-dump all unrecognised rules so we can see invisible/special-char keys and their values
-    for (const [key, value] of rules.entries()) {
-      if (KNOWN_SERVER_RULE_KEYS.has(key.trim())) continue;
-      log.warn(`[A2S] Unknown rule — key hex: "${Buffer.from(key).toString('hex')}" → value: "${value}"`);
-    }
-    return { success: true, workshopIds: [], port: resolvedPort, source: 'a2s' };
-  }
-
-  log.info(`[A2S] Found mod IDs under rule key "${foundRuleKey}" from ${ip}:${resolvedPort}`);
-
-  const workshopIds = modIdsRule
-    .split(',')
-    .map(id => id.trim())
-    .filter(id => /^\d+$/.test(id));
-
-  log.info(`[A2S] Parsed ${workshopIds.length} workshop IDs from ${ip}:${resolvedPort}`);
-  return { success: true, workshopIds, port: resolvedPort, source: 'a2s' };
+  return { success: true, workshopIds, port: finalPort, source };
 }
 
 module.exports = { queryServerModIds };
