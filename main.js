@@ -106,13 +106,30 @@ function createWindow() {
 
 app.whenReady().then(() => {
   // Write steam_appid.txt unconditionally — idempotent, self-corrects stale/corrupt files.
-  // Use app.isPackaged (not process.resourcesPath || __dirname) because process.resourcesPath
-  // is always defined in Electron dev, pointing to Electron's own resources folder.
+  // Packaged: write next to the .exe (Steamworks SDK lookup location) with userData fallback.
+  // process.resourcesPath points to resources\ which is read-only for standard users — don't use it.
   try {
-    const appIdPath = app.isPackaged
-      ? path.join(process.resourcesPath, 'steam_appid.txt')
-      : path.join(__dirname, 'steam_appid.txt');
-    fs.writeFileSync(appIdPath, '221100');
+    let appIdPath;
+    if (app.isPackaged) {
+      const execDir = path.dirname(process.execPath);
+      const primaryPath = path.join(execDir, 'steam_appid.txt');
+      try {
+        fs.writeFileSync(primaryPath, '221100');
+        appIdPath = primaryPath;
+      } catch (_) {
+        // Primary failed (e.g. locked-down install dir) — fall back to writable AppData folder
+        try {
+          appIdPath = path.join(app.getPath('userData'), 'steam_appid.txt');
+          fs.writeFileSync(appIdPath, '221100');
+        } catch (fallbackErr) {
+          log.warn('[Steamworks] Both write paths failed:', fallbackErr.message);
+          throw fallbackErr;
+        }
+      }
+    } else {
+      appIdPath = path.join(__dirname, 'steam_appid.txt');
+      fs.writeFileSync(appIdPath, '221100');
+    }
     log.info('[Steamworks] Wrote steam_appid.txt to:', appIdPath);
   } catch (e) {
     log.warn('[Steamworks] Could not write steam_appid.txt:', e.message);
@@ -193,7 +210,8 @@ ipcMain.handle('check-mods', async (_event, { requiredModIds }) => {
   if (!steamPath) {
     return { installedIds: [], missingIds: requiredModIds, error: 'Steam path not configured' };
   }
-  return checkMods(requiredModIds, steamPath);
+  const { installedIds, missingIds } = checkMods(requiredModIds, steamPath);
+  return { installedIds, missingIds };
 });
 
 ipcMain.handle('get-installed-mods', async () => {

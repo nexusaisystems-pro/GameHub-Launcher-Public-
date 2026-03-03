@@ -52,19 +52,43 @@ function checkMods(requiredIds, steamPath) {
   const { installedIds: allInstalled, nameMap } = scanInstalledMods(steamPath);
   const installed = new Set(allInstalled);
 
+  // Normalise: lowercase, strip @/whitespace/_/-, then strip trailing version suffix.
+  // Underscores are already removed by the first replace, so no _? prefix needed on the version regex.
+  // Trailing-only match prevents false stripping mid-string (e.g. "AK74v2Enhanced" stays intact).
+  const normalise = str => str
+    .toLowerCase()
+    .replace(/[@\s_\-]/g, '')
+    .replace(/v\d+[\d.]*$/i, '');
+
+  // Reverse lookup: normalised mod name → numeric folder ID
+  const nameToId = {};
+  for (const [folderId, name] of Object.entries(nameMap)) {
+    nameToId[normalise(name)] = folderId;
+  }
+
   const installedIds = [];
   const missingIds = [];
 
   for (const id of requiredIds) {
     const workshopId = String(id);
     if (installed.has(workshopId)) {
+      // Direct numeric ID match
       installedIds.push(workshopId);
     } else {
-      missingIds.push(workshopId);
+      // Fallback: match by normalised mod name from meta.cpp
+      // Handles API returning names instead of IDs when A2S fails
+      const matchedId = nameToId[normalise(workshopId)];
+      if (matchedId) {
+        log.info(`[ModCheck] Matched '${workshopId}' by name → folder ${matchedId}`);
+        installedIds.push(workshopId);
+      } else {
+        missingIds.push(workshopId);
+      }
     }
   }
 
   log.info(`[ModCheck] Required: ${requiredIds.length}, Installed: ${installedIds.length}, Missing: ${missingIds.length}`);
+  // nameMap returned for potential future callers — excluded from IPC response in main.js
   return { installedIds, missingIds, nameMap };
 }
 
