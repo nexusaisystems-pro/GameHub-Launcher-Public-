@@ -111,8 +111,95 @@ function parseRulesResponse(buf) {
   return rules;
 }
 
-async function tryQueryPort(ip, queryPort, timeoutMs) {
-  const rules = await rawA2SRulesQuery(ip, queryPort, timeoutMs);
+// A2S_INFO request — "Source Engine Query\0" payload
+const A2S_INFO_REQUEST = Buffer.concat([
+  Buffer.from([0xFF, 0xFF, 0xFF, 0xFF, 0x54]),
+  Buffer.from('Source Engine Query\x00'),
+]);
+
+function rawA2SInfoQuery(ip, queryPort, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket('udp4');
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch (_) {}
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => finish({ gamePort: null }), timeoutMs);
+
+    socket.on('error', () => finish({ gamePort: null }));
+
+    socket.on('message', (msg) => {
+      if (settled) return;
+      try {
+        if (msg.length < 6) return finish({ gamePort: null });
+        const header = msg.readInt32LE(0);
+        if (header !== -1) return finish({ gamePort: null });
+        if (msg[4] !== 0x49) return finish({ gamePort: null }); // not A2S_INFO response
+
+        // Offset-advancing parser — strings are null-terminated, can contain any bytes
+        let off = 5;
+        const readStr = () => {
+          const start = off;
+          while (off < msg.length && msg[off] !== 0) off++;
+          off++; // skip null terminator
+          return msg.slice(start, off - 1).toString('utf8');
+        };
+        const readByte = () => (off < msg.length ? msg[off++] : 0);
+        const readShort = () => { const v = msg.readUInt16LE(off); off += 2; return v; };
+
+        readByte();       // protocol
+        readStr();        // name
+        readStr();        // map
+        readStr();        // folder
+        readStr();        // game
+        readShort();      // id (AppID)
+        readByte();       // players
+        readByte();       // maxplayers
+        readByte();       // bots
+        readByte();       // server_type
+        readByte();       // environment
+        readByte();       // visibility
+        readByte();       // vac
+        readStr();        // version
+        if (off >= msg.length) return finish({ gamePort: null });
+        const edf = readByte(); // Extra Data Flag
+        if (edf & 0x80) {
+          const gamePort = readShort();
+          return finish({ gamePort });
+        }
+        finish({ gamePort: null });
+      } catch (_) {
+        finish({ gamePort: null });
+      }
+    });
+
+    socket.send(A2S_INFO_REQUEST, 0, A2S_INFO_REQUEST.length, queryPort, ip, (err) => {
+      if (err) finish({ gamePort: null });
+    });
+  });
+}
+
+async function tryQueryPort(ip, queryPort, expectedGamePort, timeoutMs) {
+  // Run A2S_RULES and A2S_INFO in parallel.
+  // INFO probe is wrapped so its failure never rejects the pair.
+  const [rules, info] = await Promise.all([
+    rawA2SRulesQuery(ip, queryPort, timeoutMs),
+    rawA2SInfoQuery(ip, queryPort, 2000).catch(() => ({ gamePort: null })),
+  ]);
+
+  // Cross-validate: if INFO returned a game port and it doesn't match, this is the wrong server
+  if (info.gamePort !== null && info.gamePort !== expectedGamePort) {
+    throw new Error(
+      `Wrong server on port ${queryPort}: expected game port ${expectedGamePort}, got ${info.gamePort}`
+    );
+  }
+
   return { rules, port: queryPort };
 }
 
@@ -197,36 +284,54 @@ async function tryDzsaPort(ip, queryPort) {
   const cached = dzsaCache.get(cacheKey);
   if (cached && (Date.now() - cached.timestamp) < DZSA_CACHE_TTL_MS) {
     log.info(`[DZSA] Cache hit for ${ip}:${queryPort} (${cached.workshopIds.length} mods)`);
-    return { workshopIds: cached.workshopIds, port: queryPort, fromCache: true };
+    return { workshopIds: cached.workshopIds, port: queryPort, gamePort: cached.gamePort ?? null, fromCache: true };
   }
 
   const url = `https://dayzsalauncher.com/api/v1/query/${ip}/${queryPort}`;
   const data = await fetchDzsaJson(url, 5000);
   const workshopIds = extractDzsaWorkshopIds(data);
+  const gamePort = data?.result?.gamePort ?? null;
 
-  dzsaCache.set(cacheKey, { workshopIds, timestamp: Date.now() });
-  return { workshopIds, port: queryPort };
+  dzsaCache.set(cacheKey, { workshopIds, gamePort, timestamp: Date.now() });
+  return { workshopIds, port: queryPort, gamePort };
 }
 
-async function queryDzsaFallback(ip, candidatePorts) {
-  const probes = candidatePorts.map(qp =>
-    tryDzsaPort(ip, qp).catch(err => {
-      log.warn(`[DZSA] Port ${qp} failed for ${ip}: ${err.message}`);
-      throw { port: qp, error: err.message };
-    })
+async function queryDzsaFallback(ip, candidatePorts, expectedGamePort) {
+  // Use allSettled so every result is available for gamePort validation
+  const results = await Promise.allSettled(
+    candidatePorts.map(qp => tryDzsaPort(ip, qp))
   );
 
-  let winner;
-  try {
-    winner = await Promise.any(probes);
-  } catch (_) {
+  // Separate successes from failures and log failures
+  const successes = results
+    .map((r, i) => ({ result: r, qp: candidatePorts[i] }))
+    .filter(({ result, qp }) => {
+      if (result.status === 'rejected') {
+        log.warn(`[DZSA] Port ${qp} failed for ${ip}: ${result.reason?.message ?? result.reason}`);
+        return false;
+      }
+      return true;
+    })
+    .map(({ result }) => result.value);
+
+  if (successes.length === 0) {
     log.warn(`[DZSA] All ports failed for ${ip}`);
     return null;
   }
 
-  const { workshopIds, port } = winner;
-  log.info(`[DZSA] Got mod list from ${ip}:${port} (${workshopIds.length} mods)`);
-  return { workshopIds, port };
+  // Prefer a result whose gamePort matches the expected game port
+  const matched = successes.find(s => s.gamePort !== null && s.gamePort === expectedGamePort);
+  const winner = matched ?? successes[0];
+
+  if (!matched && successes.some(s => s.gamePort !== null)) {
+    const mismatch = successes.find(s => s.gamePort !== null);
+    log.warn(
+      `[DZSA] Rejected port ${mismatch.port}: gamePort ${mismatch.gamePort} ≠ expected ${expectedGamePort} — using best available`
+    );
+  }
+
+  log.info(`[DZSA] Got mod list from ${ip}:${winner.port} (${winner.workshopIds.length} mods, gamePort=${winner.gamePort})`);
+  return { workshopIds: winner.workshopIds, port: winner.port };
 }
 
 // ─── Main export ──────────────────────────────────────────────────────────────
@@ -236,15 +341,16 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
 
   const candidatePorts = [...new Set([
     port + 1,
-    27016,
+    port + 2,
     port + 4,
+    27016, 27017, 27018, 27019,
     27015,
   ])].filter(p => p > 0 && p <= 65535);
 
   log.info(`[A2S] Querying ${ip} for mods on ports: ${candidatePorts.join(', ')}`);
 
   const probes = candidatePorts.map(qp =>
-    tryQueryPort(ip, qp, 3000).catch(err => {
+    tryQueryPort(ip, qp, port, 3000).catch(err => {
       log.warn(`[A2S] Port ${qp} failed: ${err.message}`);
       throw { port: qp, error: err.message };
     })
@@ -253,7 +359,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
   // Run A2S and DZSA in parallel — both always fire regardless of which succeeds first
   const [a2sSettled, dzsaSettled] = await Promise.allSettled([
     Promise.any(probes),
-    queryDzsaFallback(ip, candidatePorts),
+    queryDzsaFallback(ip, candidatePorts, port),
   ]);
 
   const a2sWinner = a2sSettled.status === 'fulfilled' ? a2sSettled.value : null;
