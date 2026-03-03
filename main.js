@@ -283,19 +283,65 @@ ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
     return { success: false, error: 'Steam must be running to download mods automatically' };
   }
 
-  // subscribeItem is fire-and-forget — do NOT await it; it queues the download in Steam
+  // Log available workshop methods once so we can see what this build exposes
+  const workshopKeys = Object.getOwnPropertyNames(Object.getPrototypeOf(steamClient.workshop))
+    .concat(Object.keys(steamClient.workshop));
+  log.info('[Subscribe] steamClient.workshop methods:', workshopKeys.join(', '));
+
+  // Try known method names in order — steamworks.js varies by version
+  const trySubscribe = (bigId) => {
+    if (typeof steamClient.workshop.subscribeItem === 'function') {
+      steamClient.workshop.subscribeItem(bigId);
+      return 'subscribeItem';
+    }
+    if (typeof steamClient.workshop.subscribe === 'function') {
+      steamClient.workshop.subscribe(bigId);
+      return 'subscribe';
+    }
+    if (typeof steamClient.workshop.ugcSubscribeItem === 'function') {
+      steamClient.workshop.ugcSubscribeItem(bigId);
+      return 'ugcSubscribeItem';
+    }
+    return null;
+  };
+
+  const steamFallbackIds = [];
   const failed = [];
   for (const id of ids) {
     try {
-      steamClient.workshop.subscribeItem(BigInt(id));
+      const method = trySubscribe(BigInt(id));
+      if (!method) {
+        log.warn('[Subscribe] No subscribe method found for mod', id, '— will use Steam protocol');
+        steamFallbackIds.push(id);
+      } else {
+        log.info(`[Subscribe] Queued mod ${id} via ${method}`);
+      }
     } catch (e) {
       log.warn('[Subscribe] Failed to queue mod', id, e.message);
       failed.push(id);
     }
   }
-  const queued = ids.length - failed.length;
-  log.info(`[Subscribe] Queued ${queued}/${ids.length} mods`);
-  return { success: queued > 0, subscribed: queued, failed };
+
+  // For mods we couldn't subscribe via Steamworks, open steam:// protocol URLs
+  // These open inside the Steam app (not a browser) and allow one-click subscribe
+  if (steamFallbackIds.length > 0) {
+    for (const id of steamFallbackIds) {
+      shell.openExternal(`steam://url/CommunityFilePage/${id}`);
+    }
+    log.info(`[Subscribe] Opened ${steamFallbackIds.length} mod(s) in Steam app via protocol URL`);
+  }
+
+  const queued = ids.length - failed.length - steamFallbackIds.length;
+  const steamOpened = steamFallbackIds.length;
+  const total = queued + steamOpened;
+  log.info(`[Subscribe] Queued ${queued}/${ids.length} via Steamworks, opened ${steamOpened} via Steam app`);
+  return {
+    success: total > 0,
+    subscribed: queued,
+    steamOpened,
+    failed,
+    usedSteamApp: steamOpened > 0,
+  };
 });
 
 ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
