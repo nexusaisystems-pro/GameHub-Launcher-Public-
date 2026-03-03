@@ -152,6 +152,11 @@ function extractDzsaWorkshopIds(data) {
     _dzsaShapeLogged = true;
   }
 
+  // Reject any non-success response (banned, rate-limited, server error, etc.)
+  if (data?.status !== 0 || data?.error) {
+    throw new Error(`DZSA rejected: ${data?.error ?? 'status=' + data?.status}`);
+  }
+
   // Handle various known DZSA response shapes
   const mods =
     data?.result?.mods ||

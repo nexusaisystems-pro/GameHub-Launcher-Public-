@@ -141,16 +141,28 @@ app.whenReady().then(() => {
     steamClient = steamworks.init(221100);
     log.info('[Steamworks] Initialized successfully');
     // CRITICAL: runCallbacks must be called on an interval or downloads never progress.
-    // Location varies by steamworks.js build — try all known forms (instance, module, re-require).
-    const runCb =
-      (typeof steamClient.runCallbacks === 'function' ? () => steamClient.runCallbacks() : null) ||
-      (typeof steamworks.runCallbacks === 'function' ? () => steamworks.runCallbacks() : null) ||
-      (typeof require('steamworks.js').runCallbacks === 'function' ? () => require('steamworks.js').runCallbacks() : null);
-    if (runCb) {
-      setInterval(() => { try { runCb(); } catch (e) {} }, 1000);
+    // typeof is unreliable on NAPI native bindings in packaged Electron — use try-catch probe.
+    const candidates = [
+      ['steamClient.runCallbacks',    () => steamClient.runCallbacks()],
+      ['steamworks.runCallbacks',     () => steamworks.runCallbacks()],
+      ['require steamworks.js',       () => require('steamworks.js').runCallbacks()],
+    ];
+    let runCbFn = null;
+    for (const [label, probe] of candidates) {
+      try {
+        probe();
+        runCbFn = probe;
+        log.info(`[Steamworks] runCallbacks found via: ${label}`);
+        break;
+      } catch (e) {
+        log.info(`[Steamworks] ${label} unavailable: ${e.message}`);
+      }
+    }
+    if (runCbFn) {
+      setInterval(runCbFn, 1000);
       log.info('[Steamworks] runCallbacks loop started (1s)');
     } else {
-      log.warn('[Steamworks] runCallbacks not found — downloads may not progress');
+      log.warn(`[Steamworks] runCallbacks not found — tried: ${candidates.map(c => c[0]).join(', ')}`);
     }
   } catch (err) {
     log.warn('[Steamworks] Failed to initialize (Steam not running?):', err.message);
