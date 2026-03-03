@@ -13,6 +13,12 @@ console.error = log.error.bind(log);
 console.warn = log.warn.bind(log);
 console.info = log.info.bind(log);
 
+let steamClient = null;
+
+// Module-level: intentionally unbounded — accumulates one entry per unique modId seen.
+// Memory impact is negligible. Not cleared between server joins by design.
+const modPreviousStates = new Map();
+
 const BACKEND_URL = process.env.NODE_ENV === 'development'
   ? 'http://localhost:5000'
   : 'https://gamehublauncher.com';
@@ -81,6 +87,7 @@ function createWindow() {
       dayzPath: dayzPath || null,
       steamAvailable: !!steamOk,
       dayzDetected: !!dayzOk,
+      steamworksAvailable: !!steamClient,
     });
     log.info('[App] Sent desktop-ready to renderer');
   });
@@ -98,6 +105,39 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // Write steam_appid.txt unconditionally — idempotent, self-corrects stale/corrupt files.
+  // Use app.isPackaged (not process.resourcesPath || __dirname) because process.resourcesPath
+  // is always defined in Electron dev, pointing to Electron's own resources folder.
+  try {
+    const appIdPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'steam_appid.txt')
+      : path.join(__dirname, 'steam_appid.txt');
+    fs.writeFileSync(appIdPath, '221100');
+    log.info('[Steamworks] Wrote steam_appid.txt to:', appIdPath);
+  } catch (e) {
+    log.warn('[Steamworks] Could not write steam_appid.txt:', e.message);
+  }
+
+  // Initialize Steamworks SDK — requires Steam to be running
+  try {
+    const steamworks = require('steamworks.js');
+    steamClient = steamworks.init(221100);
+    log.info('[Steamworks] Initialized successfully');
+    // CRITICAL: runCallbacks must be called on an interval or downloads never progress.
+    // Method location varies between builds — guard both instance and module.
+    const runCb = steamClient.runCallbacks?.bind(steamClient)
+      || steamworks.runCallbacks?.bind(steamworks);
+    if (runCb) {
+      setInterval(() => { try { runCb(); } catch (e) {} }, 1000);
+      log.info('[Steamworks] runCallbacks loop started (1s)');
+    } else {
+      log.warn('[Steamworks] runCallbacks not found — downloads may not progress');
+    }
+  } catch (err) {
+    log.warn('[Steamworks] Failed to initialize (Steam not running?):', err.message);
+    steamClient = null;
+  }
+
   autoDetectPaths();
   createWindow();
 
@@ -184,15 +224,101 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods }) => {
   return launchDayZWithMods(settings, ip, port, mods || []);
 });
 
+// ─── IPC: Mod Download (Phase 2) ─────────────────────────────────
+
+ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
+  const ids = workshopIds || [];
+  if (ids.length === 0) return { success: false, error: 'No mod IDs provided' };
+
+  if (!steamClient) {
+    return { success: false, error: 'Steam must be running to download mods automatically' };
+  }
+
+  // subscribeItem is fire-and-forget — do NOT await it; it queues the download in Steam
+  const failed = [];
+  for (const id of ids) {
+    try {
+      steamClient.workshop.subscribeItem(BigInt(id));
+    } catch (e) {
+      log.warn('[Subscribe] Failed to queue mod', id, e.message);
+      failed.push(id);
+    }
+  }
+  const queued = ids.length - failed.length;
+  log.info(`[Subscribe] Queued ${queued}/${ids.length} mods`);
+  return { success: queued > 0, subscribed: queued, failed };
+});
+
+ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
+  const ids = workshopIds || [];
+  if (ids.length === 0) return { success: true, progress: {} };
+
+  if (!steamClient) {
+    return { success: false, error: 'Steamworks unavailable' };
+  }
+
+  const progress = {};
+  for (const modId of ids) {
+    let modState = 'subscribed';
+    let modProgress = 0;
+    let dlInfo = null;
+
+    try {
+      const bigId = BigInt(modId);
+      const state = steamClient.workshop.getItemState(bigId);
+
+      // getItemDownloadInfo THROWS (does not return null) for non-downloading mods
+      try { dlInfo = steamClient.workshop.getItemDownloadInfo(bigId); } catch (_) {}
+
+      // Check downloading (8) BEFORE installed (4):
+      // a mod being updated simultaneously has both flags set
+      if (state & 8) {
+        modState = 'downloading';
+        const total = dlInfo?.total || 0;
+        const current = dlInfo?.current || 0;
+        // Guard div-by-zero: Steam returns total=0 while resolving file size
+        modProgress = (total > 0) ? Math.round((current / total) * 100) : 0;
+      } else if (state & 4) {
+        modState = 'installed';
+        modProgress = 100;
+      } else if (state & 32) {
+        modState = 'pending';
+      } else {
+        modState = 'subscribed';
+      }
+    } catch (err) {
+      log.warn('[Progress] Error getting state for mod', modId, err.message);
+      modState = 'error';
+    }
+
+    // Log only on state transitions to prevent spam at 1s poll rate
+    const prevState = modPreviousStates.get(modId);
+    if (prevState !== modState) {
+      log.info(`[Progress] Mod ${modId}: ${prevState ?? 'new'} → ${modState}`);
+      modPreviousStates.set(modId, modState);
+    }
+
+    progress[modId] = {
+      state: modState,
+      progress: modProgress,
+      bytesDownloaded: dlInfo?.current || 0,
+      bytesTotal: dlInfo?.total || 0,
+      name: 'Mod ' + modId,
+    };
+  }
+
+  return { success: true, progress };
+});
+
 // ─── IPC: Open Workshop Pages ────────────────────────────────────
 
 ipcMain.handle('open-workshop-pages', async (_event, { workshopIds }) => {
   const ids = workshopIds || [];
-  for (const id of ids.slice(0, 20)) {
+  for (const id of ids.slice(0, 50)) {
     shell.openExternal(`https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`);
   }
-  log.info(`[Workshop] Opened ${Math.min(ids.length, 20)} workshop pages`);
-  return { success: true, opened: Math.min(ids.length, 20) };
+  log.info(`[Workshop] Opened ${Math.min(ids.length, 50)} workshop pages`);
+  return { success: true, opened: Math.min(ids.length, 50) };
 });
 
 // ─── IPC: Local Favorites ────────────────────────────────────────

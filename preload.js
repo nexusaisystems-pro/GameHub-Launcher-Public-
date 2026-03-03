@@ -92,13 +92,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
   validateSession: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
   linkSteamAccount: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
 
-  // ─── Stubs: Mod Management (Phase 2) ───────────────────────────
+  // ─── Phase 2: Implemented ──────────────────────────────────────
+  // data?. guards against null/undefined data before property access.
+  // modIds tried first in both — that's what mod-downloader.ts sends.
+  // Filters to pure-numeric strings before reaching main.js BigInt().
+  subscribeToMods: (data) => ipcRenderer.invoke('subscribe-mods', {
+    workshopIds: ((data?.modIds || data?.workshopIds) || [])
+      .map(id => String(id))
+      .filter(id => /^\d+$/.test(id)),
+  }),
+  getModsDownloadProgress: (data) => ipcRenderer.invoke('get-mod-download-progress', {
+    workshopIds: ((data?.modIds || data?.workshopIds) || [])
+      .map(id => String(id))
+      .filter(id => /^\d+$/.test(id)),
+  }),
+
+  // ─── Stubs: Mod Management (remaining Phase 2) ─────────────────
   getSubscribedMods: async () => [],
   getModsWithMetadata: async () => ({ success: false, mods: [], totalSize: 0, totalMods: 0 }),
   getUnusedMods: async () => ({ success: false, unusedMods: [], reclaimableSpace: 0, unusedCount: 0, activeServerCount: 0 }),
   refreshSingleMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  subscribeToMods: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  getModsDownloadProgress: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
   unsubscribeFromMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
   unsubscribeFromModsBulk: async () => ({ success: false, results: [], successful: 0, total: 0, error: 'Not implemented in Phase 1' }),
   openModInWorkshop: async (data) => {
