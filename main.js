@@ -270,7 +270,21 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods }) => {
   };
 
   log.info(`[Join] Server: ${ip}:${port}, Mods: ${mods ? mods.length : 0}`);
-  return launchDayZWithMods(settings, ip, port, mods || []);
+  const result = await launchDayZWithMods(settings, ip, port, mods || []);
+
+  // Fire-and-forget: record confirmed mod list back to the server so future joins are instant
+  if (result?.success !== false && mods && mods.length > 0) {
+    const address = `${ip}:${port}`;
+    fetch(`https://gamehublauncher.com/api/servers/${encodeURIComponent(address)}/confirm-mods`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workshopIds: mods, source: 'confirmed_join' }),
+    })
+      .then(() => log.info(`[ConfirmMods] Posted ${mods.length} confirmed workshop IDs for ${address}`))
+      .catch(err => log.warn('[ConfirmMods] Failed to post confirmed mods:', err.message));
+  }
+
+  return result;
 });
 
 // ─── IPC: Mod Download (Phase 2) ─────────────────────────────────
