@@ -203,6 +203,7 @@ ipcMain.handle('load-settings', async () => {
     steamPath: store.get('steamPath'),
     dayzPath: store.get('dayzPath'),
     additionalParameters: store.get('additionalParameters'),
+    logReportConsent: store.get('logReportConsent', false),
   };
 
   const steamOk = settings.steamPath && fs.existsSync(path.join(settings.steamPath, 'steam.exe'));
@@ -219,6 +220,7 @@ ipcMain.handle('save-settings', async (_event, settings) => {
   if (settings.steamPath !== undefined) store.set('steamPath', settings.steamPath);
   if (settings.dayzPath !== undefined) store.set('dayzPath', settings.dayzPath);
   if (settings.additionalParameters !== undefined) store.set('additionalParameters', settings.additionalParameters);
+  if (settings.logReportConsent !== undefined) store.set('logReportConsent', Boolean(settings.logReportConsent));
   log.info('[Settings] Saved:', JSON.stringify(settings));
   return { success: true };
 });
@@ -532,6 +534,71 @@ ipcMain.handle('open-log-folder', async () => {
   shell.showItemInFolder(logPath);
   log.info('[Log] Opened log folder for user:', logPath);
   return { success: true, path: logPath };
+});
+
+// ─── IPC: Log Consent ────────────────────────────────────────────
+ipcMain.handle('get-log-consent', () => store.get('logReportConsent', false));
+ipcMain.handle('set-log-consent', (_event, value) => {
+  store.set('logReportConsent', Boolean(value));
+  return true;
+});
+
+// ─── IPC: Send Logs ──────────────────────────────────────────────
+ipcMain.handle('send-logs', async (_event, { trigger = 'manual', errorSummary = null, serverAddress = null } = {}) => {
+  const logDir = app.getPath('logs');
+  const MAX_BYTES = 50_000;
+  let logContent = '';
+  try {
+    const files = fs.readdirSync(logDir)
+      .filter(f => f.endsWith('.log'))
+      .sort((a, b) => {
+        // main.log last so it's always fully included within the 50KB window
+        if (a === 'main.log') return 1;
+        if (b === 'main.log') return -1;
+        return a.localeCompare(b);
+      });
+    for (const file of files) {
+      const raw = fs.readFileSync(path.join(logDir, file), 'utf8');
+      const tail = raw.length > MAX_BYTES ? raw.slice(-MAX_BYTES) : raw;
+      logContent += `\n\n=== ${file} ===\n${tail}`;
+    }
+  } catch (e) {
+    logContent = `[Could not read logs: ${e.message}]`;
+  }
+
+  // Short report ID: 4 hex chars + dash + 4 hex chars
+  const reportId = Math.random().toString(16).slice(2, 6).toUpperCase()
+    + '-' + Math.random().toString(16).slice(2, 6).toUpperCase();
+
+  const sessionId = store.get('sessionId') || null;
+  let appVersion = 'unknown';
+  try { appVersion = require('./package.json').version; } catch (_) {}
+
+  const SERVER_URL = 'https://gamehublauncher.com';
+  try {
+    const res = await fetch(`${SERVER_URL}/api/log-report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reportId,
+        platform: process.platform,
+        appVersion,
+        trigger,
+        sessionId,
+        serverAddress: serverAddress || null,
+        errorSummary: errorSummary ? String(errorSummary).slice(0, 500) : null,
+        logContent: logContent.trim(),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = await res.json();
+    log.info('[Logs] Report sent successfully:', json.reportId);
+    return { success: true, reportId: json.reportId || reportId };
+  } catch (err) {
+    log.warn('[Logs] Failed to send report:', err.message);
+    // Always return a reportId — client-generated fallback so user has something to quote
+    return { success: false, error: err.message, reportId };
+  }
 });
 
 log.info('[App] GameHub Launcher Phase 1 initialized');

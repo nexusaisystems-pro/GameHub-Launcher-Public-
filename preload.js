@@ -113,6 +113,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
   }),
 
+  // ─── Log reporting ──────────────────────────────────────────────
+  sendLogs: (data) => ipcRenderer.invoke('send-logs', data || {}),
+  getLogConsent: () => ipcRenderer.invoke('get-log-consent'),
+  setLogConsent: (value) => ipcRenderer.invoke('set-log-consent', value),
+
   // ─── Stubs: Mod Management (remaining Phase 2) ─────────────────
   getSubscribedMods: async () => [],
   getModsWithMetadata: async () => ({ success: false, mods: [], totalSize: 0, totalMods: 0 }),
