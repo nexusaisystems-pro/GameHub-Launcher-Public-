@@ -3,6 +3,124 @@ const fs = require('fs');
 const log = require('electron-log');
 const { getSteamLibraries } = require('./steamLauncher');
 
+const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: boolean }
+const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+function getModFolderMtimes(modIds, steamPath) {
+  const mtimes = {};
+  const libraries = getSteamLibraries(steamPath);
+  for (const lib of libraries) {
+    const workshopDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100');
+    for (const modId of modIds) {
+      if (mtimes[modId] !== undefined) continue;
+      const modDir = path.join(workshopDir, modId);
+      try {
+        if (fs.existsSync(modDir)) {
+          mtimes[modId] = fs.statSync(modDir).mtimeMs / 1000;
+        }
+      } catch (_) {}
+    }
+  }
+  return mtimes;
+}
+
+async function fetchWorkshopTimeUpdated(modIds) {
+  if (modIds.length === 0) return {};
+  const params = new URLSearchParams({ itemcount: String(modIds.length) });
+  modIds.forEach((id, i) => params.append(`publishedfileids[${i}]`, id));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(
+      'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/',
+      {
+        method: 'POST',
+        body: params,
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      }
+    );
+    clearTimeout(timer);
+    const json = await res.json();
+    const details = json?.response?.publishedfiledetails;
+    if (!Array.isArray(details)) return {};
+    const result = {};
+    for (const d of details) {
+      if (d.publishedfileid && d.time_updated != null) {
+        result[String(d.publishedfileid)] = Number(d.time_updated);
+      }
+    }
+    return result;
+  } catch (err) {
+    clearTimeout(timer);
+    log.warn('[ModUpdate] fetchWorkshopTimeUpdated failed:', err.message);
+    return {};
+  }
+}
+
+function chunkArray(arr, size) {
+  return Array.from({ length: Math.ceil(arr.length / size) }, (_, i) =>
+    arr.slice(i * size, i * size + size)
+  );
+}
+
+async function checkModUpdates(modIds, steamPath) {
+  const numeric = modIds.map(String).filter(id => /^\d+$/.test(id));
+  if (numeric.length === 0) return { outdated: [], upToDate: [], apiError: false };
+
+  const now = Date.now();
+  const cacheHits = [];
+  const uncached = [];
+
+  for (const id of numeric) {
+    const entry = UPDATE_CACHE.get(id);
+    if (entry && now - entry.checkedAt < UPDATE_CACHE_TTL_MS) {
+      cacheHits.push({ id, needsUpdate: entry.needsUpdate });
+    } else {
+      uncached.push(id);
+    }
+  }
+
+  let apiError = false;
+
+  if (uncached.length > 0) {
+    const chunks = chunkArray(uncached, 100);
+    const [mtimes, chunkResults] = await Promise.all([
+      Promise.resolve(getModFolderMtimes(uncached, steamPath)),
+      Promise.all(chunks.map(fetchWorkshopTimeUpdated)),
+    ]);
+
+    const apiResults = Object.assign({}, ...chunkResults);
+    const anyChunkSucceeded = chunkResults.some(r => Object.keys(r).length > 0);
+    apiError = !anyChunkSucceeded;
+
+    for (const id of uncached) {
+      if (mtimes[id] === undefined) {
+        continue;
+      }
+      // Partial API failure: mods from failed chunks are treated as up-to-date (needsUpdate = false).
+      // apiError only signals total failure to the UI — never block the user on a partial failure.
+      const timeUpdated = apiResults[id];
+      const needsUpdate = timeUpdated !== undefined
+        ? timeUpdated > mtimes[id] + 60
+        : false;
+      UPDATE_CACHE.set(id, { checkedAt: now, needsUpdate });
+      cacheHits.push({ id, needsUpdate });
+    }
+  }
+
+  const outdated = [];
+  const upToDate = [];
+  for (const { id, needsUpdate } of cacheHits) {
+    if (needsUpdate) outdated.push(id);
+    else upToDate.push(id);
+  }
+
+  log.info(`[ModUpdate] ${numeric.length} checked — ${outdated.length} outdated, ${upToDate.length} up-to-date, apiError=${apiError}`);
+  return { outdated, upToDate, apiError };
+}
+
 function readModName(modDir) {
   const metaPath = path.join(modDir, 'meta.cpp');
   if (!fs.existsSync(metaPath)) return null;
@@ -180,4 +298,5 @@ module.exports = {
   buildJunctionNameMap,
   scanInstalledMods,
   checkMods,
+  checkModUpdates,
 };

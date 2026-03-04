@@ -4,7 +4,7 @@ const fs = require('fs');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods } = require('./steamLauncher');
-const { checkMods, scanInstalledMods, buildJunctionNameMap } = require('./modChecker');
+const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 
 log.transports.file.level = 'info';
@@ -241,6 +241,12 @@ ipcMain.handle('check-mods', async (_event, { requiredModIds }) => {
   }
   const { installedIds, missingIds } = checkMods(requiredModIds, steamPath);
   return { installedIds, missingIds };
+});
+
+ipcMain.handle('check-mod-updates', async (_event, { modIds }) => {
+  const steamPath = store.get('steamPath');
+  if (!steamPath) return { outdated: [], upToDate: [], apiError: false };
+  return checkModUpdates(modIds || [], steamPath);
 });
 
 ipcMain.handle('get-installed-mods', async () => {

@@ -106,6 +106,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       .map(id => String(id))
       .filter(id => /^\d+$/.test(id)),
   }),
+  checkModUpdates: (data) => ipcRenderer.invoke('check-mod-updates', {
+    modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
+  }),
 
   // ─── Stubs: Mod Management (remaining Phase 2) ─────────────────
   getSubscribedMods: async () => [],
