@@ -109,6 +109,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkModUpdates: (data) => ipcRenderer.invoke('check-mod-updates', {
     modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
   }),
+  checkWorkshopAvailability: (data) => ipcRenderer.invoke('check-workshop-availability', {
+    modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
+  }),
 
   // ─── Stubs: Mod Management (remaining Phase 2) ─────────────────
   getSubscribedMods: async () => [],

@@ -4,7 +4,7 @@ const fs = require('fs');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods } = require('./steamLauncher');
-const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates } = require('./modChecker');
+const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 
 log.transports.file.level = 'info';
@@ -310,17 +310,27 @@ ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
 
   // Try known method names in order — steamworks.js varies by version
   // 'subscribe' is the correct name in current builds; 'subscribeItem' was used in older builds
+  // Attach .catch() to any returned Promise to prevent UnhandledPromiseRejectionWarning
   const trySubscribe = (bigId) => {
     if (typeof steamClient.workshop.subscribe === 'function') {
-      steamClient.workshop.subscribe(bigId);
+      const ret = steamClient.workshop.subscribe(bigId);
+      if (ret && typeof ret.then === 'function') {
+        ret.catch(e => log.warn('[Subscribe] subscribe() rejected for', String(bigId), e?.message));
+      }
       return 'subscribe';
     }
     if (typeof steamClient.workshop.subscribeItem === 'function') {
-      steamClient.workshop.subscribeItem(bigId);
+      const ret = steamClient.workshop.subscribeItem(bigId);
+      if (ret && typeof ret.then === 'function') {
+        ret.catch(e => log.warn('[Subscribe] subscribeItem() rejected for', String(bigId), e?.message));
+      }
       return 'subscribeItem';
     }
     if (typeof steamClient.workshop.ugcSubscribeItem === 'function') {
-      steamClient.workshop.ugcSubscribeItem(bigId);
+      const ret = steamClient.workshop.ugcSubscribeItem(bigId);
+      if (ret && typeof ret.then === 'function') {
+        ret.catch(e => log.warn('[Subscribe] ugcSubscribeItem() rejected for', String(bigId), e?.message));
+      }
       return 'ugcSubscribeItem';
     }
     return null;
@@ -350,6 +360,18 @@ ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
       shell.openExternal(`steam://url/CommunityFilePage/${id}`);
     }
     log.info(`[Subscribe] Opened ${steamFallbackIds.length} mod(s) in Steam app via protocol URL`);
+  }
+
+  // Priority nudge: tell Steam to start downloading subscribed mods immediately
+  if (typeof steamClient.workshop?.download === 'function') {
+    const subscribedIds = ids.filter(id => !failed.includes(id) && !steamFallbackIds.includes(id));
+    for (const id of subscribedIds) {
+      try {
+        const ret = steamClient.workshop.download(BigInt(id), true);
+        if (ret && typeof ret.then === 'function') ret.catch(() => {});
+      } catch (_) {}
+    }
+    log.info('[Subscribe] Priority nudge sent for', subscribedIds.length, 'mod(s)');
   }
 
   const queued = ids.length - failed.length - steamFallbackIds.length;
@@ -431,6 +453,24 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
   }
 
   return { success: true, progress };
+});
+
+// ─── IPC: Workshop Availability Pre-flight ───────────────────────
+
+ipcMain.handle('check-workshop-availability', async (_event, { modIds }) => {
+  const ids = (modIds || []).map(String).filter(id => /^\d+$/.test(id));
+  if (ids.length === 0) return { success: true, availability: {} };
+  try {
+    const availability = await checkWorkshopAvailability(ids);
+    const summary = Object.entries(availability)
+      .map(([id, v]) => `${id}=${v.available ? 'OK' : `UNAVAIL(result=${v.result},banned=${v.banned})`}`)
+      .join(', ');
+    log.info('[Workshop] Availability:', summary);
+    return { success: true, availability };
+  } catch (err) {
+    log.warn('[Workshop] Availability check error:', err.message);
+    return { success: false, availability: {} };
+  }
 });
 
 // ─── IPC: Open Workshop Pages ────────────────────────────────────

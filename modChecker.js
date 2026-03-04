@@ -294,9 +294,47 @@ function checkMods(requiredIds, steamPath) {
   return { installedIds, missingIds, nameMap };
 }
 
+async function checkWorkshopAvailability(modIds) {
+  const numeric = modIds.map(String).filter(id => /^\d+$/.test(id));
+  if (numeric.length === 0) return {};
+  const chunks = chunkArray(numeric, 100);
+  const results = {};
+  for (const chunk of chunks) {
+    const params = new URLSearchParams({ itemcount: String(chunk.length) });
+    chunk.forEach((id, i) => params.append(`publishedfileids[${i}]`, id));
+    try {
+      const res = await fetch(
+        'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/',
+        {
+          method: 'POST',
+          body: params,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const json = await res.json();
+      for (const d of json?.response?.publishedfiledetails ?? []) {
+        const id = String(d.publishedfileid);
+        // visibility === 0 means public; undefined/missing treated as unavailable (malformed/deleted record)
+        const available = d.result === 1 && !d.banned && d.visibility === 0;
+        results[id] = {
+          available,
+          result: d.result ?? 0,
+          banned: !!d.banned,
+          title: d.title || null,
+        };
+      }
+    } catch (err) {
+      log.warn('[Workshop] Availability chunk failed:', err.message);
+    }
+  }
+  return results;
+}
+
 module.exports = {
   buildJunctionNameMap,
   scanInstalledMods,
   checkMods,
   checkModUpdates,
+  checkWorkshopAvailability,
 };
