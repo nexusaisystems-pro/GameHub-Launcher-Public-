@@ -113,6 +113,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
   }),
 
+  // ─── Log forwarding ─────────────────────────────────────────────
+  logInfo: (tag, message) => ipcRenderer.invoke('log-info', tag, message).catch(() => {}),
+
   // ─── Log reporting ──────────────────────────────────────────────
   sendLogs: (data) => ipcRenderer.invoke('send-logs', data || {}),
   getLogConsent: () => ipcRenderer.invoke('get-log-consent'),

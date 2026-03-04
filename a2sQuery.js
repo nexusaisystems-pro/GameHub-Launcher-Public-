@@ -12,6 +12,7 @@ const A2S_RULES_REQUEST = Buffer.from([
 // Key: "ip:queryPort", value: { workshopIds: string[], timestamp: number }
 const dzsaCache = new Map();
 const DZSA_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const binaryKeyFlaggedIps = new Set(); // dedup binary-rule warnings per session
 
 function rawA2SRulesQuery(ip, queryPort, timeoutMs = 3000) {
   return new Promise((resolve, reject) => {
@@ -316,6 +317,13 @@ async function queryDzsaFallback(ip, candidatePorts, expectedGamePort) {
 
   if (successes.length === 0) {
     log.warn(`[DZSA] All ports failed for ${ip}`);
+    const anyBanned = results.some(r =>
+      r.status === 'rejected' && /banned/i.test(r.reason?.message ?? '')
+    );
+    if (anyBanned) {
+      log.warn(`[DZSA] Server ${ip} is flagged as banned on DZSA`);
+      return { dzsaBanned: true, workshopIds: [], port: null };
+    }
     return null;
   }
 
@@ -492,6 +500,12 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
       for (const [key, value] of rules.entries()) {
         if (!new Set(['allowedBuild','clientPort','dedicated','island','language','platform','requiredBuild','requiredVersion','timeLeft']).has(key.trim())) {
           log.warn(`[A2S] Unknown rule — key hex: "${Buffer.from(key).toString('hex')}" → value: "${value}"`);
+          const keyBuf = Buffer.from(key, 'binary');
+          const hasBinaryBytes = keyBuf.some(b => b < 0x20 && b !== 0x09 && b !== 0x0a);
+          if (hasBinaryBytes && !binaryKeyFlaggedIps.has(ip)) {
+            binaryKeyFlaggedIps.add(ip);
+            log.warn(`[A2S] Suspicious binary rule key on ${ip} — likely ad-injection or ban-evasion server`);
+          }
         }
       }
     } else {
@@ -509,6 +523,8 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
   const a2sCount  = a2sWorkshopIds.length;
   const dzsaCount = dzsaWorkshopIds.length;
 
+  const dzsaBanned = dzsaResult?.dzsaBanned === true;
+
   if (a2sCount === 0 && dzsaCount === 0) {
     log.warn(`[A2S] No mod data from A2S or DZSA for ${ip}`);
     return {
@@ -516,6 +532,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
       workshopIds: [],
       error: `No mod data available for ${ip} (A2S and DZSA both returned 0 mods)`,
       source: 'none',
+      dzsaBanned,
     };
   }
 
@@ -525,7 +542,7 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
 
   log.info(`[A2S] Parallel result — A2S: ${a2sCount} mods, DZSA: ${dzsaCount} mods → using ${source}`);
 
-  return { success: true, workshopIds, port: finalPort, source };
+  return { success: true, workshopIds, port: finalPort, source, dzsaBanned: false };
 }
 
 module.exports = { queryServerModIds };

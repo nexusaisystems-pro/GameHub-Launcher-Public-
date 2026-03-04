@@ -258,6 +258,12 @@ ipcMain.handle('get-installed-mods', async () => {
   return installedIds;
 });
 
+// ─── IPC: Log forwarding ─────────────────────────────────────────
+
+ipcMain.handle('log-info', (_event, tag, message) => {
+  log.info(`[${tag}] ${message}`);
+});
+
 // ─── IPC: Direct A2S Query ───────────────────────────────────────
 
 ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
@@ -270,7 +276,7 @@ ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
 
 // ─── IPC: Launch Game ────────────────────────────────────────────
 
-ipcMain.handle('join-server', async (_event, { ip, port, mods }) => {
+ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
   const settings = {
     steamPath: store.get('steamPath'),
     dayzPath: store.get('dayzPath'),
@@ -286,7 +292,7 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods }) => {
     fetch(`https://gamehublauncher.com/api/servers/${encodeURIComponent(address)}/confirm-mods`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workshopIds: mods, source: 'confirmed_join' }),
+      body: JSON.stringify({ workshopIds: mods, source: 'confirmed_join', queryPort: queryPort ?? null }),
     })
       .then(() => log.info(`[ConfirmMods] Posted ${mods.length} confirmed workshop IDs for ${address}`))
       .catch(err => log.warn('[ConfirmMods] Failed to post confirmed mods:', err.message));
