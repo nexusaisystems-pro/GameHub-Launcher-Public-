@@ -271,7 +271,21 @@ ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
   log.info(`[A2S] Direct query request: ${ip}:${gamePort}`);
   const steamPath = store.get('steamPath');
   const junctionMap = steamPath ? buildJunctionNameMap(steamPath) : {};
-  return queryServerModIds(ip, gamePort, junctionMap);
+  const result = await queryServerModIds(ip, gamePort, junctionMap);
+  if (result?.dzsaBanned === true) {
+    const address = `${ip}:${gamePort}`;
+    fetch(`https://gamehublauncher.com/api/servers/${encodeURIComponent(address)}/flag-banned`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+      .then(res => {
+        if (!res.ok) log.warn(`[FlagBanned] Server not found in DB: ${address} (${res.status})`);
+        else log.info(`[FlagBanned] Reported DZSA ban for ${address}`);
+      })
+      .catch(err => log.warn('[FlagBanned] Failed to report ban:', err.message));
+  }
+  return result;
 });
 
 // ─── IPC: Launch Game ────────────────────────────────────────────
