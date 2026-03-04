@@ -377,8 +377,9 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
       const bigId = BigInt(modId);
 
       // 'state' is the correct method in current builds; 'getItemState' was used in older builds
+      // Always convert to Number — newer builds return BigInt, older builds return Number
       const getState = steamClient.workshop.state ?? steamClient.workshop.getItemState;
-      const state = getState.call(steamClient.workshop, bigId);
+      const state = Number(getState.call(steamClient.workshop, bigId));
 
       // 'downloadInfo' is the correct method in current builds; falls back to 'getItemDownloadInfo'
       // Both THROW (not return null) for non-downloading mods — always wrap in try/catch
@@ -389,8 +390,9 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
       // a mod being updated simultaneously has both flags set
       if (state & 8) {
         modState = 'downloading';
-        const total = dlInfo?.total || 0;
-        const current = dlInfo?.current || 0;
+        // Convert to Number — newer API returns BigInt for byte counts
+        const total = Number(dlInfo?.total ?? 0);
+        const current = Number(dlInfo?.current ?? 0);
         // Guard div-by-zero: Steam returns total=0 while resolving file size
         modProgress = (total > 0) ? Math.round((current / total) * 100) : 0;
       } else if (state & 4) {
@@ -416,8 +418,8 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
     progress[modId] = {
       state: modState,
       progress: modProgress,
-      bytesDownloaded: dlInfo?.current || 0,
-      bytesTotal: dlInfo?.total || 0,
+      bytesDownloaded: Number(dlInfo?.current ?? 0),
+      bytesTotal: Number(dlInfo?.total ?? 0),
       name: 'Mod ' + modId,
     };
   }
