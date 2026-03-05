@@ -317,6 +317,26 @@ async function queryDzsaFallback(ip, candidatePorts, expectedGamePort) {
 
   if (successes.length === 0) {
     log.warn(`[DZSA] All ports failed for ${ip}`);
+
+    // Last-resort: try the game port directly — this is what DZSA's own launcher does.
+    // Servers that block all UDP A2S query ports are often still reachable this way.
+    // tryDzsaPort uses fetchDzsaJson with a 5s timeout — no hanging risk on dead servers.
+    if (expectedGamePort) {
+      try {
+        log.info(`[DZSA] Trying game port directly: ${ip}:${expectedGamePort}`);
+        const gamePortResult = await tryDzsaPort(ip, expectedGamePort);
+        if (gamePortResult.workshopIds.length > 0) {
+          log.info(`[DZSA] Game port success: ${ip}:${expectedGamePort} (${gamePortResult.workshopIds.length} mods)`);
+          return { workshopIds: gamePortResult.workshopIds, port: expectedGamePort };
+        }
+        // 0 mods = either a vanilla server or DZSA has no record of this server.
+        // Either way, fall through to the banned check and return null.
+        log.warn(`[DZSA] Game port ${expectedGamePort} returned 0 mods for ${ip} — vanilla server or unknown to DZSA`);
+      } catch (err) {
+        log.warn(`[DZSA] Game port ${expectedGamePort} failed for ${ip}: ${err.message}`);
+      }
+    }
+
     const anyBanned = results.some(r =>
       r.status === 'rejected' && /banned/i.test(r.reason?.message ?? '')
     );
