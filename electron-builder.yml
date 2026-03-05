@@ -2,6 +2,11 @@ appId: com.nexusai.gamehub-launcher
 productName: GameHub Launcher
 copyright: Copyright © 2026 Nexus AI Systems
 
+protocols:
+  - name: GameHub Launcher
+    schemes:
+      - gamehub
+
 directories:
   output: dist
   buildResources: build

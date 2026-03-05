@@ -34,6 +34,60 @@ const store = new Store({
 
 let mainWindow;
 
+// ─── Deep Link Handling ───────────────────────────────────────────
+// pendingDeepLink holds a parsed payload when mainWindow doesn't exist yet
+// (macOS cold-launch: open-url fires before app.whenReady completes).
+let pendingDeepLink = null;
+
+// MUST be defined at module level — open-url can fire before app.whenReady on macOS.
+function handleDeepLink(url) {
+  try {
+    log.info('[DeepLink] Received:', url);
+    const parsed = new URL(url);
+    if (parsed.hostname !== 'join') {
+      log.warn('[DeepLink] Unknown path:', parsed.hostname);
+      return;
+    }
+    const server = parsed.searchParams.get('server') || '';
+    const modsParam = parsed.searchParams.get('mods') || '';
+    const name = decodeURIComponent(parsed.searchParams.get('name') || '');
+    const mods = modsParam ? modsParam.split(',').filter(Boolean) : [];
+    const payload = { server, name, mods };
+    log.info('[DeepLink] Parsed join request:', payload);
+    if (mainWindow) {
+      mainWindow.webContents.send('deep-link-join', payload);
+    } else {
+      pendingDeepLink = payload; // replayed in did-finish-load after createWindow
+    }
+  } catch (err) {
+    log.error('[DeepLink] Failed to parse URL:', err.message, url);
+  }
+}
+
+// Single-instance lock — must be at module level (outside whenReady).
+// Second launches forward their gamehub:// URL to the running instance, then exit.
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+  // app.quit() is async; the gotLock guard inside whenReady prevents any further work.
+}
+
+// macOS: OS calls open-url for gamehub:// links (can fire before whenReady on cold launch)
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  handleDeepLink(url);
+});
+
+// Windows/Linux: already-running instance receives the URL here
+app.on('second-instance', (_event, commandLine) => {
+  const url = commandLine.find(arg => arg.startsWith('gamehub://'));
+  if (url) handleDeepLink(url);
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
 function autoDetectPaths() {
   const currentSteam = store.get('steamPath');
   const currentDayZ = store.get('dayzPath');
@@ -105,6 +159,15 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!gotLock) return; // second instance already quit — nothing to do here
+
+  // Registers protocol at runtime (dev + repair installs).
+  // Production installs ALSO register via the protocols key in electron-builder.yml.
+  // Both are needed: builder config handles install/uninstall, this call handles dev and repairs.
+  // NOTE: In dev (unpackaged), this registers the raw electron binary — deep links only work
+  // correctly in a packaged build.
+  app.setAsDefaultProtocolClient('gamehub');
+
   // Write steam_appid.txt unconditionally — idempotent, self-corrects stale/corrupt files.
   // Packaged: write next to the .exe (Steamworks SDK lookup location) with userData fallback.
   // process.resourcesPath points to resources\ which is read-only for standard users — don't use it.
@@ -186,6 +249,26 @@ app.whenReady().then(() => {
 
   autoDetectPaths();
   createWindow();
+
+  // After the window loads: handle cold-start deep links (both Windows argv and macOS queue)
+  // Test matrix:
+  //   App running   + web link clicked  → second-instance fires  → join starts immediately
+  //   App closed    + web link clicked  → app launches, argv has gamehub:// URL → join after load
+  //   macOS cold launch via link        → open-url fires early   → pendingDeepLink replayed here
+  //   App not installed                 → 4 s timeout on web modal → download button shown
+  mainWindow.webContents.once('did-finish-load', () => {
+    // Windows packaged: app launched directly from a gamehub:// URL (URL is in process.argv)
+    const startUrl = process.argv.find(arg => arg.startsWith('gamehub://'));
+    if (startUrl) handleDeepLink(startUrl);
+
+    // macOS: open-url fired before mainWindow existed — pendingDeepLink was queued
+    if (pendingDeepLink) {
+      setTimeout(() => {
+        if (mainWindow) mainWindow.webContents.send('deep-link-join', pendingDeepLink);
+        pendingDeepLink = null;
+      }, 500);
+    }
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
