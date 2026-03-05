@@ -3,8 +3,9 @@ const fs = require('fs');
 const log = require('electron-log');
 const { getSteamLibraries } = require('./steamLauncher');
 
-const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: boolean }
+const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: boolean, timeUpdated: number|null }
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const RECENT_WINDOW_S = 72 * 60 * 60; // mods updated within this window may not be on servers yet
 
 function getModFolderMtimes(modIds, steamPath) {
   const mtimes = {};
@@ -67,7 +68,7 @@ function chunkArray(arr, size) {
 
 async function checkModUpdates(modIds, steamPath) {
   const numeric = modIds.map(String).filter(id => /^\d+$/.test(id));
-  if (numeric.length === 0) return { outdated: [], upToDate: [], apiError: false };
+  if (numeric.length === 0) return { outdated: [], upToDate: [], recentlyUpdated: [], apiError: false };
 
   const now = Date.now();
   const cacheHits = [];
@@ -76,7 +77,7 @@ async function checkModUpdates(modIds, steamPath) {
   for (const id of numeric) {
     const entry = UPDATE_CACHE.get(id);
     if (entry && now - entry.checkedAt < UPDATE_CACHE_TTL_MS) {
-      cacheHits.push({ id, needsUpdate: entry.needsUpdate });
+      cacheHits.push({ id, needsUpdate: entry.needsUpdate, timeUpdated: entry.timeUpdated ?? null });
     } else {
       uncached.push(id);
     }
@@ -101,24 +102,34 @@ async function checkModUpdates(modIds, steamPath) {
       }
       // Partial API failure: mods from failed chunks are treated as up-to-date (needsUpdate = false).
       // apiError only signals total failure to the UI — never block the user on a partial failure.
-      const timeUpdated = apiResults[id];
-      const needsUpdate = timeUpdated !== undefined
-        ? timeUpdated > mtimes[id] + 60
-        : false;
-      UPDATE_CACHE.set(id, { checkedAt: now, needsUpdate });
-      cacheHits.push({ id, needsUpdate });
+      // Explicit Number() coercion: fetchWorkshopTimeUpdated already converts, but this guards
+      // against any future change to that function returning a string or undefined.
+      const timeUpdated = apiResults[id] !== undefined ? Number(apiResults[id]) : null;
+      const needsUpdate = timeUpdated !== null && timeUpdated > mtimes[id] + 60;
+      UPDATE_CACHE.set(id, { checkedAt: now, needsUpdate, timeUpdated });
+      cacheHits.push({ id, needsUpdate, timeUpdated });
     }
   }
 
+  const nowSeconds = Date.now() / 1000;
   const outdated = [];
   const upToDate = [];
-  for (const { id, needsUpdate } of cacheHits) {
-    if (needsUpdate) outdated.push(id);
-    else upToDate.push(id);
+  const recentlyUpdated = [];
+  for (const { id, needsUpdate, timeUpdated } of cacheHits) {
+    if (needsUpdate) {
+      outdated.push(id);
+    } else {
+      upToDate.push(id);
+      // Flag mods updated within the last 72 h even when the local copy is current —
+      // the server may not have applied the update yet, which can cause join failures.
+      if (timeUpdated !== null && (nowSeconds - timeUpdated) < RECENT_WINDOW_S) {
+        recentlyUpdated.push(id);
+      }
+    }
   }
 
-  log.info(`[ModUpdate] ${numeric.length} checked — ${outdated.length} outdated, ${upToDate.length} up-to-date, apiError=${apiError}`);
-  return { outdated, upToDate, apiError };
+  log.info(`[ModUpdate] ${numeric.length} checked — ${outdated.length} outdated, ${recentlyUpdated.length} recently updated, ${upToDate.length} up-to-date, apiError=${apiError}`);
+  return { outdated, upToDate, recentlyUpdated, apiError };
 }
 
 function readModName(modDir) {
