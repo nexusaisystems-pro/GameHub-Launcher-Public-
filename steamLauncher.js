@@ -144,10 +144,12 @@ function launchDayZWithMods(settings, ip, port, mods) {
       gameArgs.push(`-mod=${modPaths.join(';')}`);
     }
     // Standard flags used by all community DayZ launchers:
-    // -world=empty  — skips loading the main menu world, connects faster
-    // -nosplash     — skips Bohemia Interactive splash screen
-    // -nolauncher   — tells DayZ not to re-invoke the Steam launcher
-    gameArgs.push('-world=empty', '-nosplash', '-nolauncher');
+    // -nosplash   — skips Bohemia Interactive splash screen
+    // -nolauncher — tells DayZ not to re-invoke the Steam launcher
+    // Note: -world=empty was removed — it skips the menu world load but conflicts with
+    // servers that specify their own world, causing connection rejections.
+    // Users who want it can add it via the Additional Parameters field in Settings.
+    gameArgs.push('-nosplash', '-nolauncher');
 
     const additionalParams = settings.additionalParameters || '';
     if (additionalParams.trim()) {
