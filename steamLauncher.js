@@ -140,7 +140,7 @@ function launchDayZWithMods(settings, ip, port, mods) {
     const libraries = getSteamLibraries(steamPath);
     if (mods && mods.length > 0) {
       const rawIds     = mods.map(id => String(id).trim()).filter(Boolean);
-      const orderedMods = applyModLoadOrder(rawIds);
+      let orderedMods = applyModLoadOrder(rawIds);
       const priorityMoved = MOD_LOAD_PRIORITY.filter(id => orderedMods.includes(id));
 
       log.info(`[Launch] Mod IDs from server (${rawIds.length}): ${rawIds.join(', ')}`);
@@ -149,6 +149,26 @@ function launchDayZWithMods(settings, ip, port, mods) {
         log.info(`[Launch] Final order (first 10): ${orderedMods.slice(0, 10).join(', ')}`);
       } else {
         log.warn(`[Launch] No priority mods found in server list — CF/Expansion IDs may be missing from server report`);
+      }
+
+      // Frameworks that are passive, safe to inject, and commonly omitted from server
+      // mod lists even though installed mods require them. Iterating [Dabs, CF] with
+      // unshift means Dabs lands at 0 first, then CF pushes it to 1 → CF, Dabs, rest.
+      const IMPLICIT_FRAMEWORKS = [
+        { id: '2545327648', name: 'Dabs Framework' },
+        { id: '1559212036', name: 'CF'             },
+      ];
+      for (const fw of IMPLICIT_FRAMEWORKS) {
+        if (!orderedMods.includes(fw.id)) {
+          for (const lib of libraries) {
+            const candidate = path.join(lib, 'steamapps', 'workshop', 'content', '221100', fw.id);
+            if (fs.existsSync(candidate)) {
+              orderedMods.unshift(fw.id);
+              log.warn(`[Launch] ${fw.name} (${fw.id}) not in server mod list but installed locally — injecting at position 0`);
+              break;
+            }
+          }
+        }
       }
 
       for (const modId of orderedMods) {
