@@ -13,13 +13,16 @@ const DEFAULT_STEAM_PATHS = [
 // Mods that must load before everything else to prevent CF_Log / script-compile crashes.
 // Order within this list matters — CF itself must precede its dependents.
 const MOD_LOAD_PRIORITY = [
-  '1559212036', // Community Framework (CF) — MUST be first (CF README requirement)
-  '2793893086', // Dabs Framework — dependency for Expansion Bundle
-  '2116157322', // CF Cloud / Expansion Licensed
+  '1559212036', // Community Framework (CF) — always first
+  '2545327648', // Dabs Framework — always second
+  '2116157322', // DayZ Expansion Licensed / CF Cloud
   '2291785437', // DayZ Expansion Core
+  '2572331007', // DayZ Expansion Bundle (if used instead of individual modules)
   '2291785308', // DayZ Expansion Animations
-  '1564026768', // Community Online Tools (COT) — old workshop ID
-  '1646187754', // Community Online Tools (COT) — new workshop ID
+  '2793893086', // DayZ Expansion Animations (alternate ID)
+  '1564026768', // Community Online Tools (COT) — old ID
+  '1646187754', // Community Online Tools (COT) — new ID
+  '3171576913', // MuchFramework (before MuchStuffPack)
 ];
 
 function applyModLoadOrder(modIds) {
