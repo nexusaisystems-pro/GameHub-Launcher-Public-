@@ -133,6 +133,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       require('electron').shell.openExternal(`https://steamcommunity.com/sharedfiles/filedetails/?id=${data.workshopId}`);
     }
   },
+  steamConnect: (address) => {
+    if (address) require('electron').shell.openExternal(`steam://connect/${address}`);
+  },
   deleteModFiles: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
 
   // ─── Stubs: Ping (Phase 2) ─────────────────────────────────────
