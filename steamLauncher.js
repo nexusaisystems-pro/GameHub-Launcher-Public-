@@ -10,6 +10,23 @@ const DEFAULT_STEAM_PATHS = [
   'E:\\Steam\\steam.exe',
 ];
 
+// Mods that must load before everything else to prevent CF_Log / script-compile crashes.
+// Order within this list matters — CF itself must precede its dependents.
+const MOD_LOAD_PRIORITY = [
+  '1559212036', // Community Framework (CF) — must load first
+  '2116157322', // CF Cloud (CF dependency)
+  '1646187754', // Community Online Tools (COT)
+  '2116923185', // DayZ Expansion AI (depends on CF before Expansion Core)
+  '2291785437', // DayZ Expansion Core — after CF, before other Expansion mods
+  '2291785308', // DayZ Expansion Animations
+];
+
+function applyModLoadOrder(modIds) {
+  const priority = MOD_LOAD_PRIORITY.filter(id => modIds.includes(id));
+  const rest     = modIds.filter(id => !MOD_LOAD_PRIORITY.includes(id));
+  return [...priority, ...rest];
+}
+
 function findSteamPath() {
   for (const p of DEFAULT_STEAM_PATHS) {
     if (fs.existsSync(p)) {
@@ -115,9 +132,14 @@ function launchDayZWithMods(settings, ip, port, mods) {
 
     // Build mod paths from all Steam libraries
     const modPaths = [];
-        const libraries = getSteamLibraries(steamPath);
+    const libraries = getSteamLibraries(steamPath);
     if (mods && mods.length > 0) {
-      for (const modId of mods) {
+      const orderedMods = applyModLoadOrder(mods.map(String));
+      const reorderedCount = MOD_LOAD_PRIORITY.filter(id => orderedMods.includes(id)).length;
+      if (reorderedCount > 0) {
+        log.info(`[Launch] Reordered ${reorderedCount} priority mod(s) to front of load list`);
+      }
+      for (const modId of orderedMods) {
         let found = false;
         for (const lib of libraries) {
           const modDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100', String(modId));

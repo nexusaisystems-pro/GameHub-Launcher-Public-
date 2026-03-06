@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDayZDetected: (cb) => ipcRenderer.on('dayz-detected', cb),
   offDayZDetected: (cb) => ipcRenderer.removeListener('dayz-detected', cb),
 
+  onDayZCrashed:  (cb) => ipcRenderer.on('dayz-crashed', (_event, data) => cb(data)),
+  offDayZCrashed: (cb) => ipcRenderer.removeListener('dayz-crashed', cb),
+
   // ─── Phase 1: Simplified launch (uses Steam + workshop pages) ──
   launchGame: (data) => ipcRenderer.invoke('join-server', {
     ip: data.serverAddress?.split(':')[0],

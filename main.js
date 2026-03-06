@@ -372,6 +372,56 @@ ipcMain.handle('query-server-mods', async (_event, { ip, port, name }) => {
   return result;
 });
 
+// ─── Crash Log Watcher ───────────────────────────────────────────
+
+function startCrashWatcher(mainWindow) {
+  if (process.platform !== 'win32') return;
+
+  const crashDir = path.join(process.env.LOCALAPPDATA || '', 'DayZ');
+
+  let baseline = new Set();
+  try {
+    baseline = new Set(fs.readdirSync(crashDir));
+  } catch (_) {
+    // Directory doesn't exist yet on a clean install — baseline stays empty
+  }
+
+  let iterations = 0;
+  const MAX_ITERATIONS = 24; // 2 minutes at 5s intervals
+
+  const watcher = setInterval(() => {
+    iterations++;
+
+    if (!mainWindow || mainWindow.isDestroyed() || iterations >= MAX_ITERATIONS) {
+      clearInterval(watcher);
+      return;
+    }
+
+    try {
+      const files = fs.readdirSync(crashDir);
+      const newCrashFiles = files.filter(f =>
+        !baseline.has(f) && f.startsWith('crash_') && f.endsWith('.log')
+      );
+
+      if (newCrashFiles.length > 0) {
+        clearInterval(watcher);
+        const filename = newCrashFiles[0];
+        const filepath  = path.join(crashDir, filename);
+
+        let excerpt = '';
+        try {
+          excerpt = fs.readFileSync(filepath, 'utf8').slice(0, 300);
+        } catch (_) {}
+
+        log.info(`[DayZ] Crash log detected: ${filename}`);
+        mainWindow.webContents.send('dayz-crashed', { filename, excerpt });
+      }
+    } catch (_) {}
+  }, 5_000);
+
+  mainWindow.once('closed', () => clearInterval(watcher));
+}
+
 // ─── IPC: Launch Game ────────────────────────────────────────────
 
 ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
@@ -394,6 +444,11 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
     })
       .then(() => log.info(`[ConfirmMods] Posted ${mods.length} confirmed workshop IDs for ${address}`))
       .catch(err => log.warn('[ConfirmMods] Failed to post confirmed mods:', err.message));
+  }
+
+  // Fire-and-forget: watch for crash logs appearing within 2 min of launch
+  if (result?.success !== false) {
+    startCrashWatcher(mainWindow);
   }
 
   // Fire-and-forget: watch for DayZ_x64.exe to appear, then notify renderer and minimize after 60s
