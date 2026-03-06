@@ -3,8 +3,8 @@ const path = require('path');
 const fs = require('fs');
 const Store = require('electron-store');
 const log = require('electron-log');
-const { findSteamPath, findDayZPath, launchDayZWithMods } = require('./steamLauncher');
-const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability } = require('./modChecker');
+const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries } = require('./steamLauncher');
+const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 
 log.transports.file.level = 'info';
@@ -496,17 +496,13 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
   const ids = workshopIds || [];
   if (ids.length === 0) return { success: true, progress: {} };
 
-  if (!steamClient) {
-    return { success: false, error: 'Steamworks unavailable' };
-  }
-
   const progress = {};
   for (const modId of ids) {
     let modState = 'subscribed';
     let modProgress = 0;
     let dlInfo = null;
 
-    try {
+    if (steamClient) try {
       const bigId = BigInt(modId);
 
       // 'state' is the correct method in current builds; 'getItemState' was used in older builds
@@ -539,6 +535,25 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
     } catch (err) {
       log.warn('[Progress] Error getting state for mod', modId, err.message);
       modState = 'error';
+    }
+
+    // Filesystem fallback: if Steamworks returned a stuck/unuseful state,
+    // read Steam's own staging and content directories directly.
+    if (modState === 'subscribed' || modState === 'error') {
+      const steamPath = store.get('steamPath') || null;
+      const libraries = steamPath ? getSteamLibraries(steamPath) : [];
+      if (libraries.length > 0) {
+        const fsResult = getModProgressFromFilesystem(modId, libraries);
+        if (fsResult) {
+          const prevModState = modState;
+          modState = fsResult.state;
+          modProgress = fsResult.progress;
+          if (modState !== prevModState) {
+            log.info(`[Progress] Mod ${modId}: filesystem override → ${modState} (${modProgress}%)`);
+          }
+          dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
+        }
+      }
     }
 
     // Log only on state transitions to prevent spam at 1s poll rate
