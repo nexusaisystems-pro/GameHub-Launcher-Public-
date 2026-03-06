@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { exec } = require('child_process');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries } = require('./steamLauncher');
@@ -393,6 +394,38 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
     })
       .then(() => log.info(`[ConfirmMods] Posted ${mods.length} confirmed workshop IDs for ${address}`))
       .catch(err => log.warn('[ConfirmMods] Failed to post confirmed mods:', err.message));
+  }
+
+  // Fire-and-forget: watch for DayZ_x64.exe to appear, then notify renderer and minimize after 60s
+  if (result?.success !== false && process.platform === 'win32') {
+    const POLL_INTERVAL_MS = 5_000;
+    const POLL_TIMEOUT_MS  = 15 * 60 * 1000; // 15 minutes safety net
+    const pollStart = Date.now();
+
+    const poll = setInterval(() => {
+      if (Date.now() - pollStart > POLL_TIMEOUT_MS) {
+        clearInterval(poll);
+        log.warn('[DayZ] Process watch timed out after 15 minutes.');
+        return;
+      }
+
+      exec('tasklist /FI "IMAGENAME eq DayZ_x64.exe" /NH', (err, stdout) => {
+        if (err) return;
+        if (stdout.toLowerCase().includes('dayz_x64.exe')) {
+          clearInterval(poll);
+          log.info('[DayZ] Process detected — notifying renderer');
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('dayz-detected');
+          }
+          // Keep user on GameHub screen for 60s (ad + tip rotation), then minimize
+          setTimeout(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.minimize();
+            }
+          }, 60_000);
+        }
+      });
+    }, POLL_INTERVAL_MS);
   }
 
   return result;

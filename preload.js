@@ -35,6 +35,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   openLogFolder: () => ipcRenderer.invoke('open-log-folder'),
 
+  onDayZDetected: (cb) => ipcRenderer.on('dayz-detected', cb),
+  offDayZDetected: (cb) => ipcRenderer.removeListener('dayz-detected', cb),
+
   // ─── Phase 1: Simplified launch (uses Steam + workshop pages) ──
   launchGame: (data) => ipcRenderer.invoke('join-server', {
     ip: data.serverAddress?.split(':')[0],
