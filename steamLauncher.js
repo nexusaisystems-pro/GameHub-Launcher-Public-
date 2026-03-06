@@ -247,11 +247,11 @@ function launchDayZWithMods(settings, ip, port, mods) {
 
       proc.on('spawn', () => {
         log.info('[Launch] DayZ_BE.exe launched with', modPaths.length, 'mods');
-        resolve({ success: true });
+        resolve({ success: true, launchedMods: orderedMods });
       });
 
       setTimeout(() => {
-        resolve({ success: true, warning: 'Launch command sent (no confirmation received)' });
+        resolve({ success: true, launchedMods: orderedMods, warning: 'Launch command sent (no confirmation received)' });
       }, 5000);
     } catch (err) {
       log.error('[Launch] Exception:', err.message);

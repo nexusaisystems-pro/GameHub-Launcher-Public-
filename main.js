@@ -434,15 +434,18 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
   log.info(`[Join] Server: ${ip}:${port}, Mods: ${mods ? mods.length : 0}`);
   const result = await launchDayZWithMods(settings, ip, port, mods || []);
 
-  // Fire-and-forget: record confirmed mod list back to the server so future joins are instant
+  // Fire-and-forget: record confirmed mod list back to the server so future joins are instant.
+  // Use launchedMods (includes injected frameworks like CF/Dabs) rather than the raw server
+  // list so the database cache grows to reflect what was actually loaded.
   if (result?.success !== false && mods && mods.length > 0) {
     const address = `${ip}:${port}`;
+    const confirmedIds = result.launchedMods || mods;
     fetch(`https://gamehublauncher.com/api/servers/${encodeURIComponent(address)}/confirm-mods`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workshopIds: mods, source: 'confirmed_join', queryPort: queryPort ?? null }),
+      body: JSON.stringify({ workshopIds: confirmedIds, source: 'confirmed_join', queryPort: queryPort ?? null }),
     })
-      .then(() => log.info(`[ConfirmMods] Posted ${mods.length} confirmed workshop IDs for ${address}`))
+      .then(() => log.info(`[ConfirmMods] Posted ${confirmedIds.length} confirmed workshop IDs for ${address}`))
       .catch(err => log.warn('[ConfirmMods] Failed to post confirmed mods:', err.message));
   }
 
