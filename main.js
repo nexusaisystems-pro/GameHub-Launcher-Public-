@@ -646,8 +646,10 @@ ipcMain.handle('set-log-consent', (_event, value) => {
   return true;
 });
 
-// ─── IPC: Send Logs ──────────────────────────────────────────────
-ipcMain.handle('send-logs', async (_event, { trigger = 'manual', errorSummary = null, serverAddress = null } = {}) => {
+// ─── Log submission (shared by IPC handler + auto crash reporters) ───────────
+// Reads log files, generates a report ID, and POSTs to the server.
+// Always resolves — never throws. Returns { success, reportId }.
+async function submitLogsToServer({ trigger = 'manual', errorSummary = null, serverAddress = null } = {}) {
   const logDir = app.getPath('logs');
   const MAX_BYTES = 50_000;
   let logContent = '';
@@ -655,7 +657,6 @@ ipcMain.handle('send-logs', async (_event, { trigger = 'manual', errorSummary = 
     const files = fs.readdirSync(logDir)
       .filter(f => f.endsWith('.log'))
       .sort((a, b) => {
-        // main.log last so it's always fully included within the 50KB window
         if (a === 'main.log') return 1;
         if (b === 'main.log') return -1;
         return a.localeCompare(b);
@@ -669,17 +670,16 @@ ipcMain.handle('send-logs', async (_event, { trigger = 'manual', errorSummary = 
     logContent = `[Could not read logs: ${e.message}]`;
   }
 
-  // Short report ID: 4 hex chars + dash + 4 hex chars
   const reportId = Math.random().toString(16).slice(2, 6).toUpperCase()
     + '-' + Math.random().toString(16).slice(2, 6).toUpperCase();
 
-  const sessionId = store.get('sessionId') || null;
+  let sessionId = null;
+  try { sessionId = store.get('sessionId') || null; } catch (_) {}
   let appVersion = 'unknown';
   try { appVersion = require('./package.json').version; } catch (_) {}
 
-  const SERVER_URL = 'https://gamehublauncher.com';
   try {
-    const res = await fetch(`${SERVER_URL}/api/log-report`, {
+    const res = await fetch('https://gamehublauncher.com/api/log-report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -699,9 +699,42 @@ ipcMain.handle('send-logs', async (_event, { trigger = 'manual', errorSummary = 
     return { success: true, reportId: json.reportId || reportId };
   } catch (err) {
     log.warn('[Logs] Failed to send report:', err.message);
-    // Always return a reportId — client-generated fallback so user has something to quote
     return { success: false, error: err.message, reportId };
   }
+}
+
+// ─── Auto crash reporting ─────────────────────────────────────────────────────
+// One report per 60 seconds max — prevents log spam if an error loops before exit.
+let _lastAutoCrashReport = 0;
+const AUTO_CRASH_COOLDOWN_MS = 60_000;
+
+function maybeAutoReport(errorSummary) {
+  const now = Date.now();
+  if (now - _lastAutoCrashReport < AUTO_CRASH_COOLDOWN_MS) return;
+  _lastAutoCrashReport = now;
+  submitLogsToServer({ trigger: 'crash', errorSummary }).catch(() => {});
+}
+
+process.on('uncaughtException', (err) => {
+  log.error('[Crash] uncaughtException:', err?.message, err?.stack);
+  maybeAutoReport(`uncaughtException: ${err?.message ?? String(err)}`);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.message : String(reason);
+  log.error('[Crash] unhandledRejection:', msg);
+  maybeAutoReport(`unhandledRejection: ${msg.slice(0, 300)}`);
+});
+
+app.on('render-process-gone', (_event, _webContents, details) => {
+  log.error('[Crash] Renderer process gone:', details.reason, 'exitCode:', details.exitCode);
+  if (details.reason === 'clean-exit') return;
+  maybeAutoReport(`Renderer crash: ${details.reason} (exit ${details.exitCode})`);
+});
+
+// ─── IPC: Send Logs ──────────────────────────────────────────────
+ipcMain.handle('send-logs', async (_event, opts = {}) => {
+  return submitLogsToServer(opts);
 });
 
 log.info('[App] GameHub Launcher Phase 1 initialized');
