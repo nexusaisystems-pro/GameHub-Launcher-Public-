@@ -280,6 +280,34 @@ function extractDzsaWorkshopIds(data) {
   return ids;
 }
 
+function extractWorkshopIdsFromEntry(entry) {
+  const mods = entry?.mods || entry?.modList || entry?.workshopMods || [];
+  if (!Array.isArray(mods)) return [];
+  return mods
+    .map(m => String(m?.steamWorkshopId || m?.workshopId || m?.workshopID || m?.id || m || '').trim())
+    .filter(id => /^\d{6,}$/.test(id));
+}
+
+async function searchDzsaByName(serverName) {
+  const trimmed = (serverName || '').trim();
+  if (!trimmed) return null;
+  const encoded = encodeURIComponent(trimmed);
+  const url = `https://dayzsalauncher.com/api/v1/search?name=${encoded}`;
+  log.info(`[DZSA] Name search: ${url}`);
+  const data = await fetchDzsaJson(url, 8000);
+  log.info('[DZSA] Name search response shape:', JSON.stringify(data).slice(0, 300));
+
+  const results = Array.isArray(data?.result) ? data.result
+                : data?.result ? [data.result]
+                : [];
+
+  for (const entry of results) {
+    const ids = extractWorkshopIdsFromEntry(entry);
+    if (ids.length > 0) return { workshopIds: ids };
+  }
+  return null;
+}
+
 async function tryDzsaPort(ip, queryPort) {
   const cacheKey = `${ip}:${queryPort}`;
   const cached = dzsaCache.get(cacheKey);
@@ -364,7 +392,7 @@ async function queryDzsaFallback(ip, candidatePorts, expectedGamePort) {
 
 // ─── Main export ──────────────────────────────────────────────────────────────
 
-async function queryServerModIds(ip, gamePort, junctionMap = {}) {
+async function queryServerModIds(ip, gamePort, junctionMap = {}, serverName = '') {
   const port = parseInt(gamePort) || 2302;
 
   const candidatePorts = [...new Set([
@@ -547,6 +575,28 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}) {
 
   if (a2sCount === 0 && dzsaCount === 0) {
     log.warn(`[A2S] No mod data from A2S or DZSA for ${ip}`);
+
+    // Last resort: search DZSA by server name.
+    // Handles NAT/proxy servers registered in DZSA under a different IP than the one Steam exposes.
+    if (serverName) {
+      try {
+        const nameResult = await searchDzsaByName(serverName);
+        if (nameResult?.workshopIds?.length > 0) {
+          log.info(`[DZSA] Name search success for "${serverName}": ${nameResult.workshopIds.length} mods`);
+          return {
+            success: true,
+            workshopIds: nameResult.workshopIds,
+            port: candidatePorts[0],
+            source: 'dzsa_name_search',
+            dzsaBanned: false,
+          };
+        }
+        log.warn(`[DZSA] Name search returned no mods for "${serverName}"`);
+      } catch (err) {
+        log.warn(`[DZSA] Name search failed for "${serverName}": ${err.message}`);
+      }
+    }
+
     return {
       success: false,
       workshopIds: [],

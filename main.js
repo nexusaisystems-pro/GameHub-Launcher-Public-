@@ -349,12 +349,12 @@ ipcMain.handle('log-info', (_event, tag, message) => {
 
 // ─── IPC: Direct A2S Query ───────────────────────────────────────
 
-ipcMain.handle('query-server-mods', async (_event, { ip, port }) => {
+ipcMain.handle('query-server-mods', async (_event, { ip, port, name }) => {
   const gamePort = parseInt(port) || 2302;
   log.info(`[A2S] Direct query request: ${ip}:${gamePort}`);
   const steamPath = store.get('steamPath');
   const junctionMap = steamPath ? buildJunctionNameMap(steamPath) : {};
-  const result = await queryServerModIds(ip, gamePort, junctionMap);
+  const result = await queryServerModIds(ip, gamePort, junctionMap, name ?? '');
   if (result?.dzsaBanned === true) {
     const address = `${ip}:${gamePort}`;
     fetch(`https://gamehublauncher.com/api/servers/${encodeURIComponent(address)}/flag-banned`, {
