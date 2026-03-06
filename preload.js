@@ -5,6 +5,7 @@ const noopAsync = async () => ({});
 const noopFalse = async () => ({ success: false, error: 'Not implemented in Phase 1 launcher' });
 
 let cachedDesktopReady = null;
+const _crashedWrappers = new WeakMap();
 ipcRenderer.on('desktop-ready', (_event, data) => {
   cachedDesktopReady = data;
 });
@@ -38,8 +39,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDayZDetected: (cb) => ipcRenderer.on('dayz-detected', cb),
   offDayZDetected: (cb) => ipcRenderer.removeListener('dayz-detected', cb),
 
-  onDayZCrashed:  (cb) => ipcRenderer.on('dayz-crashed', (_event, data) => cb(data)),
-  offDayZCrashed: (cb) => ipcRenderer.removeListener('dayz-crashed', cb),
+  onDayZCrashed: (cb) => {
+    const wrapper = (_event, data) => cb(data);
+    _crashedWrappers.set(cb, wrapper);
+    ipcRenderer.on('dayz-crashed', wrapper);
+  },
+  offDayZCrashed: (cb) => {
+    const wrapper = _crashedWrappers.get(cb);
+    if (wrapper) {
+      ipcRenderer.removeListener('dayz-crashed', wrapper);
+      _crashedWrappers.delete(cb);
+    }
+  },
 
   // ─── Phase 1: Simplified launch (uses Steam + workshop pages) ──
   launchGame: (data) => ipcRenderer.invoke('join-server', {

@@ -26,8 +26,9 @@ const MOD_LOAD_PRIORITY = [
 ];
 
 function applyModLoadOrder(modIds) {
-  const priority = MOD_LOAD_PRIORITY.filter(id => modIds.includes(id));
-  const rest     = modIds.filter(id => !MOD_LOAD_PRIORITY.includes(id));
+  const normalised = modIds.map(id => String(id).trim()).filter(Boolean);
+  const priority   = MOD_LOAD_PRIORITY.filter(id => normalised.includes(id));
+  const rest       = normalised.filter(id => !MOD_LOAD_PRIORITY.includes(id));
   return [...priority, ...rest];
 }
 
@@ -138,11 +139,18 @@ function launchDayZWithMods(settings, ip, port, mods) {
     const modPaths = [];
     const libraries = getSteamLibraries(steamPath);
     if (mods && mods.length > 0) {
-      const orderedMods = applyModLoadOrder(mods.map(String));
-      const reorderedCount = MOD_LOAD_PRIORITY.filter(id => orderedMods.includes(id)).length;
-      if (reorderedCount > 0) {
-        log.info(`[Launch] Reordered ${reorderedCount} priority mod(s) to front of load list`);
+      const rawIds     = mods.map(id => String(id).trim()).filter(Boolean);
+      const orderedMods = applyModLoadOrder(rawIds);
+      const priorityMoved = MOD_LOAD_PRIORITY.filter(id => orderedMods.includes(id));
+
+      log.info(`[Launch] Mod IDs from server (${rawIds.length}): ${rawIds.join(', ')}`);
+      if (priorityMoved.length > 0) {
+        log.info(`[Launch] Priority mods detected and moved to front: ${priorityMoved.join(', ')}`);
+        log.info(`[Launch] Final order (first 10): ${orderedMods.slice(0, 10).join(', ')}`);
+      } else {
+        log.warn(`[Launch] No priority mods found in server list — CF/Expansion IDs may be missing from server report`);
       }
+
       for (const modId of orderedMods) {
         let found = false;
         for (const lib of libraries) {
