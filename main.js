@@ -417,12 +417,12 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('dayz-detected');
           }
-          // Keep user on GameHub screen for 60s (ad + tip rotation), then minimize
+          // Keep user on GameHub screen for 120s (ad + tip rotation), then minimize
           setTimeout(() => {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.minimize();
             }
-          }, 60_000);
+          }, 120_000);
         }
       });
     }, POLL_INTERVAL_MS);
