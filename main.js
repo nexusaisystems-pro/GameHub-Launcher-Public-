@@ -537,21 +537,50 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
       modState = 'error';
     }
 
-    // Filesystem fallback: if Steamworks returned a stuck/unuseful state,
-    // read Steam's own staging and content directories directly.
-    if (modState === 'subscribed' || modState === 'error') {
+    // Filesystem fallback: covers three cases —
+    //   1. Steamworks returned a stuck/unuseful state (subscribed/error)
+    //   2. Steamworks says "downloading" but dlInfo=0/0 — this is the "Update Paused"
+    //      signal (e.g. disk space full). Check disk: if content folder exists, mod is
+    //      actually done; if nothing is on disk, mark as "pending" so the UI stops
+    //      showing false download progress.
+    //   3. Steamworks says "downloading" but the content folder already exists on disk —
+    //      download completed but the state flag wasn't cleared (runCallbacks gap).
+    const needsFsCheck = (
+      modState === 'subscribed' ||
+      modState === 'error' ||
+      (modState === 'downloading' && Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0) ||
+      modState === 'downloading'
+    );
+    if (needsFsCheck) {
       const steamPath = store.get('steamPath') || null;
       const libraries = steamPath ? getSteamLibraries(steamPath) : [];
       if (libraries.length > 0) {
         const fsResult = getModProgressFromFilesystem(modId, libraries);
         if (fsResult) {
-          const prevModState = modState;
-          modState = fsResult.state;
-          modProgress = fsResult.progress;
-          if (modState !== prevModState) {
-            log.info(`[Progress] Mod ${modId}: filesystem override → ${modState} (${modProgress}%)`);
+          if (fsResult.state === 'installed') {
+            // Filesystem confirms mod is fully on disk — override regardless of Steamworks state
+            const prevModState = modState;
+            modState = 'installed';
+            modProgress = 100;
+            if (prevModState !== 'installed') {
+              log.info(`[Progress] Mod ${modId}: filesystem override → installed (Steamworks reported ${prevModState})`);
+            }
+            dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
+          } else if (modState !== 'downloading' || (Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0)) {
+            // Only replace a non-downloading Steamworks state, or a 0/0 paused state, with filesystem data
+            const prevModState = modState;
+            modState = fsResult.state;
+            modProgress = fsResult.progress;
+            if (modState !== prevModState) {
+              log.info(`[Progress] Mod ${modId}: filesystem override → ${modState} (${modProgress}%)`);
+            }
+            dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
           }
-          dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
+        } else if (modState === 'downloading' && Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0) {
+          // dlInfo=0/0 AND nothing on disk — Steam paused this download (e.g. disk space full)
+          log.info(`[Progress] Mod ${modId}: detected as paused (dlInfo=0/0, no staging/content on disk)`);
+          modState = 'pending';
+          modProgress = 0;
         }
       }
     }
