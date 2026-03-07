@@ -184,6 +184,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       callback(data);
     });
   },
+  getPendingDeepLink: () => ipcRenderer.invoke('get-pending-deep-link'),
   onAutoSyncComplete: (callback) => {
     ipcRenderer.on('auto-sync-complete', (_event, data) => {
       callback(data);

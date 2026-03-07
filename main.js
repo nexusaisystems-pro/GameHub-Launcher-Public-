@@ -50,16 +50,27 @@ function handleDeepLink(url) {
       log.warn('[DeepLink] Unknown path:', parsed.hostname);
       return;
     }
-    const server = parsed.searchParams.get('server') || '';
+    const serverAddress = parsed.searchParams.get('server') || '';
     const modsParam = parsed.searchParams.get('mods') || '';
-    const name = decodeURIComponent(parsed.searchParams.get('name') || '');
-    const mods = modsParam ? modsParam.split(',').filter(Boolean) : [];
-    const payload = { server, name, mods };
-    log.info('[DeepLink] Parsed join request:', payload);
+    const serverName = decodeURIComponent(parsed.searchParams.get('name') || '');
+    const modIds = modsParam ? modsParam.split(',').filter(Boolean) : [];
+    // Shape must match DeepLinkJoinRequest in desktop-context.tsx
+    const payload = {
+      serverAddress,
+      serverName,
+      a2sSuccess: false,
+      fallbackUsed: modIds.length > 0,
+      requiredMods: modIds.map(id => ({ steamWorkshopId: parseInt(id, 10), name: id })),
+      installedMods: [],
+      missingMods: [],
+      serverInfo: null,
+    };
+    log.info('[DeepLink] Parsed join request:', { serverAddress, serverName, modCount: modIds.length });
     if (mainWindow) {
+      // App already running (second-instance / warm launch) — renderer listener is active, send directly
       mainWindow.webContents.send('deep-link-join', payload);
     } else {
-      pendingDeepLink = payload; // replayed in did-finish-load after createWindow
+      pendingDeepLink = payload; // replayed after createWindow via pull model
     }
   } catch (err) {
     log.error('[DeepLink] Failed to parse URL:', err.message, url);
@@ -254,21 +265,54 @@ app.whenReady().then(() => {
 
   // After the window loads: handle cold-start deep links (both Windows argv and macOS queue)
   // Test matrix:
-  //   App running   + web link clicked  → second-instance fires  → join starts immediately
-  //   App closed    + web link clicked  → app launches, argv has gamehub:// URL → join after load
-  //   macOS cold launch via link        → open-url fires early   → pendingDeepLink replayed here
+  //   App running   + web link clicked  → second-instance fires  → renderer listener active → send directly
+  //   App closed    + web link clicked  → app launches, argv has gamehub:// URL → queue into pendingDeepLink
+  //   macOS cold launch via link        → open-url fires early   → pendingDeepLink queued → renderer pulls
   //   App not installed                 → 4 s timeout on web modal → download button shown
+  //
+  // Pull model: renderer calls get-pending-deep-link IPC invoke after registering its ipcRenderer.on listener.
+  // This avoids the race where webContents.send fires before React mounts and the message is dropped.
+  // The 3s fallback push covers rare cases where the renderer never invokes the pull (e.g. IPC not available).
   mainWindow.webContents.once('did-finish-load', () => {
     // Windows packaged: app launched directly from a gamehub:// URL (URL is in process.argv)
+    // Queue into pendingDeepLink rather than sending immediately — React isn't mounted yet.
     const startUrl = process.argv.find(arg => arg.startsWith('gamehub://'));
-    if (startUrl) handleDeepLink(startUrl);
+    if (startUrl && !pendingDeepLink) {
+      // Parse inline so we don't call handleDeepLink (which would send to mainWindow immediately)
+      try {
+        const parsed = new URL(startUrl);
+        if (parsed.hostname === 'join') {
+          const serverAddress = parsed.searchParams.get('server') || '';
+          const modsParam = parsed.searchParams.get('mods') || '';
+          const serverName = decodeURIComponent(parsed.searchParams.get('name') || '');
+          const modIds = modsParam ? modsParam.split(',').filter(Boolean) : [];
+          pendingDeepLink = {
+            serverAddress,
+            serverName,
+            a2sSuccess: false,
+            fallbackUsed: modIds.length > 0,
+            requiredMods: modIds.map(id => ({ steamWorkshopId: parseInt(id, 10), name: id })),
+            installedMods: [],
+            missingMods: [],
+            serverInfo: null,
+          };
+          log.info('[DeepLink] Cold-start argv queued:', { serverAddress, serverName, modCount: modIds.length });
+        }
+      } catch (err) {
+        log.error('[DeepLink] Cold-start argv parse failed:', err.message);
+      }
+    }
 
-    // macOS: open-url fired before mainWindow existed — pendingDeepLink was queued
+    // Fallback push — fires only if renderer never pulled via get-pending-deep-link.
+    // 3000ms gives React time to mount, register context providers, and call the IPC invoke.
     if (pendingDeepLink) {
       setTimeout(() => {
-        if (mainWindow) mainWindow.webContents.send('deep-link-join', pendingDeepLink);
-        pendingDeepLink = null;
-      }, 500);
+        if (pendingDeepLink && mainWindow && !mainWindow.isDestroyed()) {
+          log.info('[DeepLink] Fallback push (renderer did not pull in time)');
+          mainWindow.webContents.send('deep-link-join', pendingDeepLink);
+          pendingDeepLink = null;
+        }
+      }, 3000);
     }
   });
 
@@ -308,6 +352,14 @@ ipcMain.handle('save-settings', async (_event, settings) => {
   if (settings.logReportConsent !== undefined) store.set('logReportConsent', Boolean(settings.logReportConsent));
   log.info('[Settings] Saved:', JSON.stringify(settings));
   return { success: true };
+});
+
+// Pull model for cold-start deep links — renderer calls this after registering its ipcRenderer.on listener.
+// Clears pendingDeepLink so the 3s fallback push is a no-op.
+ipcMain.handle('get-pending-deep-link', () => {
+  const link = pendingDeepLink;
+  pendingDeepLink = null;
+  return link;
 });
 
 ipcMain.handle('browse-folder', async (_event, { title }) => {
