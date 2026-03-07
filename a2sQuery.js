@@ -492,13 +492,15 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}, serverName = ''
       }
     }
 
-    // Pattern C: binary-chunked blob (e.g. keys \x01\x0a…\x0a\x0a)
-    // Key is 2 bytes: byte[0] = chunk index (1–31), byte[1] = 0x0a (newline)
+    // Pattern C: binary-chunked blob (e.g. keys \x01\x0a…\x0a\x0a or \x01\x04…\x04\x04)
+    // Key is exactly 2 bytes: byte[0] = chunk sequence index (0x01–0x1f), byte[1] = server-defined
+    // separator constant (any control char 0x01–0x0f). Different server builds use different
+    // separators — match the structural invariant rather than a hard-coded byte list.
     if (!modIdsRule && Object.keys(junctionMap).length > 0) {
       const chunks = [];
       for (const [key, value] of rules.entries()) {
         const buf = Buffer.from(key, 'binary');
-        if (buf.length === 2 && (buf[1] === 0x0a || buf[1] === 0x09 || buf[1] === 0x08 || buf[1] === 0x07) && buf[0] >= 0x01 && buf[0] <= 0x1f) {
+        if (buf.length === 2 && buf[0] >= 0x01 && buf[0] <= 0x1f && buf[1] >= 0x01 && buf[1] <= 0x0f) {
           chunks.push({ idx: buf[0], value });
         }
       }
@@ -550,7 +552,10 @@ async function queryServerModIds(ip, gamePort, junctionMap = {}, serverName = ''
           log.warn(`[A2S] Unknown rule — key hex: "${Buffer.from(key).toString('hex')}" → value: "${value}"`);
           const keyBuf = Buffer.from(key, 'binary');
           const hasBinaryBytes = keyBuf.some(b => b < 0x20 && b !== 0x09 && b !== 0x0a);
-          if (hasBinaryBytes && !binaryKeyFlaggedIps.has(ip)) {
+          // Suppress false positive: 2-byte chunk keys (Pattern C structural shape) are a valid
+          // DayZ server mod-list format — not ad-injection or ban-evasion.
+          const isChunkKey = keyBuf.length === 2 && keyBuf[0] >= 0x01 && keyBuf[0] <= 0x1f && keyBuf[1] >= 0x01 && keyBuf[1] <= 0x0f;
+          if (hasBinaryBytes && !isChunkKey && !binaryKeyFlaggedIps.has(ip)) {
             binaryKeyFlaggedIps.add(ip);
             log.warn(`[A2S] Suspicious binary rule key on ${ip} — likely ad-injection or ban-evasion server`);
           }
