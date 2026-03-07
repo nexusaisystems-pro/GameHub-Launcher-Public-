@@ -155,19 +155,39 @@ function launchDayZWithMods(settings, ip, port, mods) {
       // Frameworks that are passive, safe to inject, and commonly omitted from server
       // mod lists even though installed mods require them. Iterating [Dabs, CF] with
       // unshift means Dabs lands at 0 first, then CF pushes it to 1 → CF, Dabs, rest.
+      //
+      // CF is always safe — every server expects it.
+      // Dabs is an Expansion dependency only — injecting it on non-Expansion servers
+      // can cause the server to reject the connecting client.
+      const EXPANSION_MOD_IDS = new Set([
+        '2116157322', // DayZ Expansion Licensed
+        '2291785437', // DayZ Expansion Core
+        '2572331007', // DayZ Expansion Bundle
+        '2291785308', // DayZ Expansion Animations
+        '2793893086', // DayZ Expansion Animations alt
+        '2576460232', // DayZ Expansion Core alt
+        '2792984177', // DayZ Expansion Navigation
+        '2792984722', // DayZ Expansion Book
+      ]);
       const IMPLICIT_FRAMEWORKS = [
-        { id: '2545327648', name: 'Dabs Framework' },
-        { id: '1559212036', name: 'CF'             },
+        {
+          id: '2545327648', name: 'Dabs Framework', alwaysInject: false,
+          condition: (mods) => mods.some(id => EXPANSION_MOD_IDS.has(id)),
+        },
+        { id: '1559212036', name: 'CF', alwaysInject: true },
       ];
       for (const fw of IMPLICIT_FRAMEWORKS) {
-        if (!orderedMods.includes(fw.id)) {
-          for (const lib of libraries) {
-            const candidate = path.join(lib, 'steamapps', 'workshop', 'content', '221100', fw.id);
-            if (fs.existsSync(candidate)) {
-              orderedMods.unshift(fw.id);
-              log.warn(`[Launch] ${fw.name} (${fw.id}) not in server mod list but installed locally — injecting at position 0`);
-              break;
-            }
+        if (orderedMods.includes(fw.id)) continue;
+        if (!fw.alwaysInject && fw.condition && !fw.condition(orderedMods)) {
+          log.info(`[Launch] Skipping ${fw.name} injection — no dependent mods on this server`);
+          continue;
+        }
+        for (const lib of libraries) {
+          const candidate = path.join(lib, 'steamapps', 'workshop', 'content', '221100', fw.id);
+          if (fs.existsSync(candidate)) {
+            orderedMods.unshift(fw.id);
+            log.warn(`[Launch] ${fw.name} (${fw.id}) not in server mod list but installed locally — injecting at position 0`);
+            break;
           }
         }
       }
