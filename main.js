@@ -148,6 +148,35 @@ function createWindow() {
     const dayzPath = store.get('dayzPath');
     const steamOk = steamPath && fs.existsSync(path.join(steamPath, 'steam.exe'));
     const dayzOk = dayzPath && fs.existsSync(dayzPath);
+
+    // Windows cold-start: if the app was launched via a gamehub:// URL, parse it into
+    // pendingDeepLink NOW — before desktop-ready is sent — so the renderer can pull it
+    // synchronously inside onDesktopReady without any timing race.
+    const startUrl = process.argv.find(arg => arg.startsWith('gamehub://'));
+    if (startUrl && !pendingDeepLink) {
+      try {
+        const parsed = new URL(startUrl);
+        if (parsed.hostname === 'join') {
+          const serverAddress = parsed.searchParams.get('server') || '';
+          const modsParam = parsed.searchParams.get('mods') || '';
+          const serverName = decodeURIComponent(parsed.searchParams.get('name') || '');
+          const modIds = modsParam ? modsParam.split(',').filter(Boolean) : [];
+          pendingDeepLink = {
+            serverAddress,
+            serverName,
+            a2sSuccess: false,
+            fallbackUsed: modIds.length > 0,
+            requiredMods: modIds.map(id => ({ steamWorkshopId: parseInt(id, 10), name: id })),
+            installedMods: [],
+            missingMods: [],
+            serverInfo: null,
+          };
+          log.info('[DeepLink] Cold-start argv set before desktop-ready:', { serverAddress, serverName, modCount: modIds.length });
+        }
+      } catch (err) {
+        log.error('[DeepLink] Cold-start argv parse failed:', err.message);
+      }
+    }
     
     mainWindow.webContents.send('desktop-ready', {
       steamPath: steamPath || null,
@@ -155,6 +184,7 @@ function createWindow() {
       steamAvailable: !!steamOk,
       dayzDetected: !!dayzOk,
       steamworksAvailable: !!steamClient,
+      hasPendingDeepLink: !!pendingDeepLink,
     });
     log.info('[App] Sent desktop-ready to renderer');
   });
@@ -274,34 +304,8 @@ app.whenReady().then(() => {
   // This avoids the race where webContents.send fires before React mounts and the message is dropped.
   // The 3s fallback push covers rare cases where the renderer never invokes the pull (e.g. IPC not available).
   mainWindow.webContents.once('did-finish-load', () => {
-    // Windows packaged: app launched directly from a gamehub:// URL (URL is in process.argv)
-    // Queue into pendingDeepLink rather than sending immediately — React isn't mounted yet.
-    const startUrl = process.argv.find(arg => arg.startsWith('gamehub://'));
-    if (startUrl && !pendingDeepLink) {
-      // Parse inline so we don't call handleDeepLink (which would send to mainWindow immediately)
-      try {
-        const parsed = new URL(startUrl);
-        if (parsed.hostname === 'join') {
-          const serverAddress = parsed.searchParams.get('server') || '';
-          const modsParam = parsed.searchParams.get('mods') || '';
-          const serverName = decodeURIComponent(parsed.searchParams.get('name') || '');
-          const modIds = modsParam ? modsParam.split(',').filter(Boolean) : [];
-          pendingDeepLink = {
-            serverAddress,
-            serverName,
-            a2sSuccess: false,
-            fallbackUsed: modIds.length > 0,
-            requiredMods: modIds.map(id => ({ steamWorkshopId: parseInt(id, 10), name: id })),
-            installedMods: [],
-            missingMods: [],
-            serverInfo: null,
-          };
-          log.info('[DeepLink] Cold-start argv queued:', { serverAddress, serverName, modCount: modIds.length });
-        }
-      } catch (err) {
-        log.error('[DeepLink] Cold-start argv parse failed:', err.message);
-      }
-    }
+    // argv is now parsed in HANDLER A (the .on handler above) so pendingDeepLink is already set
+    // by the time desktop-ready is sent. The renderer pulls it inside onDesktopReady.
 
     // Fallback push — fires only if renderer never pulled via get-pending-deep-link.
     // 3000ms gives React time to mount, register context providers, and call the IPC invoke.
