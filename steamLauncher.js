@@ -137,10 +137,11 @@ function launchDayZWithMods(settings, ip, port, mods) {
 
     // Build mod paths from all Steam libraries
     const modPaths = [];
+    let orderedMods = [];
     const libraries = getSteamLibraries(steamPath);
     if (mods && mods.length > 0) {
       const rawIds     = mods.map(id => String(id).trim()).filter(Boolean);
-      let orderedMods = applyModLoadOrder(rawIds);
+      orderedMods = applyModLoadOrder(rawIds);
       const priorityMoved = MOD_LOAD_PRIORITY.filter(id => orderedMods.includes(id));
 
       log.info(`[Launch] Mod IDs from server (${rawIds.length}): ${rawIds.join(', ')}`);
