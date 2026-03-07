@@ -7,6 +7,7 @@ const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries } = require('./steamLauncher');
 const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
+const { findLatestRpt, parseRptLog } = require('./rptParser');
 
 log.transports.file.level = 'info';
 console.log = log.log.bind(log);
@@ -372,6 +373,110 @@ ipcMain.handle('query-server-mods', async (_event, { ip, port, name }) => {
   return result;
 });
 
+// ─── RPT Log Watcher ─────────────────────────────────────────────
+
+async function readAndReportRpt(ip, port, preSessionMtime, win) {
+  try {
+    const rptFile = findLatestRpt();
+    if (!rptFile) {
+      log.warn('[RPT] No RPT file found after session');
+      return;
+    }
+    if (rptFile.mtime <= preSessionMtime) {
+      log.warn('[RPT] Latest RPT predates this session — skipping');
+      return;
+    }
+    const content = fs.readFileSync(rptFile.full, 'utf8');
+    const parsed = parseRptLog(content);
+    log.info(`[RPT] Parsed — crashed:${parsed.crashed} missingMods:${parsed.missingMods.length} errors:${parsed.errors.length}`);
+
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('rpt-result', {
+        missingMods: parsed.missingMods,
+        errors: parsed.errors,
+        crashed: parsed.crashed,
+        serverAddress: `${ip}:${port}`,
+      });
+    }
+
+    const consent = store.get('logReportConsent', false);
+    if (consent) {
+      const reportId = `rpt-${Date.now().toString(36)}`;
+      const errorSummary = JSON.stringify({
+        missingMods: parsed.missingMods,
+        errors: parsed.errors,
+        crashed: parsed.crashed,
+      });
+      fetch('https://gamehublauncher.com/api/log-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportId,
+          platform: process.platform,
+          appVersion: app.getVersion(),
+          trigger: 'rpt_auto',
+          serverAddress: `${ip}:${port}`,
+          errorSummary: errorSummary.slice(0, 500),
+          logContent: content.slice(0, 150_000),
+        }),
+      })
+        .then(() => log.info(`[RPT] Log report uploaded: ${reportId}`))
+        .catch(err => log.warn('[RPT] Failed to upload log report:', err.message));
+    }
+  } catch (err) {
+    log.warn('[RPT] readAndReportRpt error:', err.message);
+  }
+}
+
+function startRptWatcher(ip, port, win) {
+  if (process.platform !== 'win32') return;
+
+  const preSessionEntry = findLatestRpt();
+  const preSessionMtime = preSessionEntry ? preSessionEntry.mtime : 0;
+
+  let gameRunning = false;
+  let iterations = 0;
+  const APPEAR_TIMEOUT  = 10 * 60 * 1000 / 5_000;  // 10 min × 5s polls
+  const SESSION_TIMEOUT = 3  * 60 * 60 * 1000 / 5_000; // 3 hr × 5s polls
+
+  const poll = setInterval(() => {
+    iterations++;
+
+    if (!win || win.isDestroyed()) {
+      clearInterval(poll);
+      return;
+    }
+
+    if (!gameRunning && iterations > APPEAR_TIMEOUT) {
+      log.warn('[RPT] DayZ_x64.exe never appeared — stopping RPT watcher');
+      clearInterval(poll);
+      return;
+    }
+    if (gameRunning && iterations > SESSION_TIMEOUT) {
+      log.warn('[RPT] Session timeout (3h) — reading RPT anyway');
+      clearInterval(poll);
+      readAndReportRpt(ip, port, preSessionMtime, win);
+      return;
+    }
+
+    exec('tasklist /FI "IMAGENAME eq DayZ_x64.exe" /NH', (err, stdout) => {
+      if (err) return;
+      const running = stdout.toLowerCase().includes('dayz_x64.exe');
+      if (!gameRunning && running) {
+        gameRunning = true;
+        log.info('[RPT] DayZ_x64.exe detected — watching for exit');
+        iterations = 0; // reset counter for session timeout
+      } else if (gameRunning && !running) {
+        clearInterval(poll);
+        log.info('[RPT] DayZ_x64.exe exited — parsing RPT');
+        readAndReportRpt(ip, port, preSessionMtime, win);
+      }
+    });
+  }, 5_000);
+
+  if (win) win.once('closed', () => clearInterval(poll));
+}
+
 // ─── Crash Log Watcher ───────────────────────────────────────────
 
 function startCrashWatcher(mainWindow) {
@@ -452,6 +557,11 @@ ipcMain.handle('join-server', async (_event, { ip, port, mods, queryPort }) => {
   // Fire-and-forget: watch for crash logs appearing within 2 min of launch
   if (result?.success !== false) {
     startCrashWatcher(mainWindow);
+  }
+
+  // Fire-and-forget: watch for DayZ to exit, then parse the RPT log
+  if (result?.success !== false) {
+    startRptWatcher(ip, port, mainWindow);
   }
 
   // Fire-and-forget: watch for DayZ_x64.exe to appear, then notify renderer and minimize after 60s

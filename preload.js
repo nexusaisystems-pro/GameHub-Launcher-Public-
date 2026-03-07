@@ -189,4 +189,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       callback(data);
     });
   },
+  onRptResult: (cb) => ipcRenderer.on('rpt-result', (_e, data) => cb(data)),
+  offRptResult: (cb) => ipcRenderer.removeListener('rpt-result', cb),
 });
