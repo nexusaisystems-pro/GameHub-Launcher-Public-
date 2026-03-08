@@ -8,6 +8,42 @@ const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: b
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const RECENT_WINDOW_S = 72 * 60 * 60; // mods updated within this window may not be on servers yet
 
+// Grace stamps: written after a successful GameHub-managed update.
+// Persist across restarts so we don't flag a freshly-updated mod as outdated
+// when Steam hasn't yet committed the new timeupdated to the ACF.
+let GRACE_STAMPS = {}; // modId → unix timestamp (the Workshop time_updated we saw at update time)
+let GRACE_STAMPS_PATH = null;
+
+function setStampsPath(filePath) {
+  GRACE_STAMPS_PATH = filePath;
+  try {
+    if (fs.existsSync(filePath)) {
+      GRACE_STAMPS = JSON.parse(fs.readFileSync(filePath, 'utf8')) || {};
+      log.info(`[ModUpdate] Loaded ${Object.keys(GRACE_STAMPS).length} grace stamp(s) from`, filePath);
+    }
+  } catch (_) {
+    GRACE_STAMPS = {};
+  }
+}
+
+function markModsAsUpdated(modIds) {
+  const nowUnix = Math.floor(Date.now() / 1000);
+  for (const id of modIds) {
+    const cached = UPDATE_CACHE.get(id);
+    const stamp = cached?.timeUpdated ?? nowUnix;
+    GRACE_STAMPS[id] = stamp;
+    UPDATE_CACHE.set(id, { checkedAt: Date.now(), needsUpdate: false, timeUpdated: stamp });
+  }
+  if (GRACE_STAMPS_PATH) {
+    try {
+      fs.writeFileSync(GRACE_STAMPS_PATH, JSON.stringify(GRACE_STAMPS));
+    } catch (e) {
+      log.warn('[ModUpdate] Failed to write grace stamps:', e.message);
+    }
+  }
+  log.info(`[ModUpdate] Marked ${modIds.length} mod(s) as updated via grace stamps`);
+}
+
 /**
  * Read appworkshop_221100.acf from a single Steam library path.
  * Returns a Map of workshopId → { size, timeupdated, timetouched }.
@@ -79,6 +115,18 @@ function getModLocalTimestamps(modIds, steamPath) {
       } catch (_) {}
     }
   }
+
+  // Override with grace stamps when they are >= the ACF value.
+  // This covers the case where Steam didn't write the new timeupdated to the ACF
+  // after a GameHub-managed re-subscription, preventing false "outdated" reports
+  // on subsequent restarts.
+  for (const id of modIds) {
+    const stamp = GRACE_STAMPS[id];
+    if (stamp && stamp >= (timestamps[id] ?? 0)) {
+      timestamps[id] = stamp;
+    }
+  }
+
   return timestamps;
 }
 
@@ -523,4 +571,6 @@ module.exports = {
   checkModUpdates,
   checkWorkshopAvailability,
   getModProgressFromFilesystem,
+  markModsAsUpdated,
+  setStampsPath,
 };

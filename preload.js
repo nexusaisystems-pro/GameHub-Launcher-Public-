@@ -137,6 +137,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkModUpdates: (data) => ipcRenderer.invoke('check-mod-updates', {
     modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
   }),
+  markModsUpdated: (data) => ipcRenderer.invoke('mark-mods-updated', {
+    modIds: (data?.modIds || []).map(id => String(id)).filter(id => /^\d+$/.test(id)),
+  }),
   // Returns { buildid: string, lastUpdated: number } or null
   getDayZBuild: () => ipcRenderer.invoke('get-dayz-build'),
   checkWorkshopAvailability: (data) => ipcRenderer.invoke('check-workshop-availability', {

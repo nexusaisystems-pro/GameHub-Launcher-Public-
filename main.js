@@ -5,7 +5,7 @@ const { exec } = require('child_process');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries, getLocalDayZBuild } = require('./steamLauncher');
-const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem } = require('./modChecker');
+const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem, markModsAsUpdated, setStampsPath } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 const { findLatestRpt, parseRptLog } = require('./rptParser');
 
@@ -264,6 +264,9 @@ function createWindow() {
 app.whenReady().then(() => {
   if (!gotLock) return; // second instance already quit — nothing to do here
 
+  // Load persisted mod-update grace stamps so we don't re-flag freshly-updated mods.
+  setStampsPath(path.join(app.getPath('userData'), 'modUpdateStamps.json'));
+
   // Registers protocol at runtime (dev + repair installs).
   // Production installs ALSO register via the protocols key in electron-builder.yml.
   // Both are needed: builder config handles install/uninstall, this call handles dev and repairs.
@@ -460,6 +463,11 @@ ipcMain.handle('check-mod-updates', async (_event, { modIds }) => {
   const steamPath = store.get('steamPath');
   if (!steamPath) return { outdated: [], upToDate: [], apiError: false };
   return checkModUpdates(modIds || [], steamPath);
+});
+
+ipcMain.handle('mark-mods-updated', async (_event, { modIds }) => {
+  markModsAsUpdated(modIds || []);
+  return { success: true };
 });
 
 ipcMain.handle('get-installed-mods', async () => {
