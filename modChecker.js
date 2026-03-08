@@ -208,47 +208,51 @@ function readModName(modDir) {
 function buildJunctionNameMap(steamPath) {
   const junctionMap = {}; // normalised @name → workshopId
   const libraries = getSteamLibraries(steamPath);
+  const JUNCTION_DIRS = ['!Workshop', '!dzsal'];
 
   for (const lib of libraries) {
     const dayzDir = path.join(lib, 'steamapps', 'common', 'DayZ');
-    const junctionsDir = path.join(dayzDir, '!Workshop');
-    if (!fs.existsSync(junctionsDir)) continue;
 
-    try {
-      const entries = fs.readdirSync(junctionsDir, { withFileTypes: true });
-      let found = 0;
-      for (const entry of entries) {
-        const junctionPath = path.join(junctionsDir, entry.name);
-        let id = null;
+    for (const junctionFolder of JUNCTION_DIRS) {
+      const junctionsDir = path.join(dayzDir, junctionFolder);
+      if (!fs.existsSync(junctionsDir)) continue;
 
-        // Method 1: realpathSync follows NTFS junctions → last segment is workshop ID
-        try {
-          const realPath = fs.realpathSync(junctionPath);
-          const candidate = path.basename(realPath);
-          if (/^\d{7,12}$/.test(candidate)) id = candidate;
-        } catch (_) {}
+      try {
+        const entries = fs.readdirSync(junctionsDir, { withFileTypes: true });
+        let found = 0;
+        for (const entry of entries) {
+          const junctionPath = path.join(junctionsDir, entry.name);
+          let id = null;
 
-        // Method 2: readlinkSync (works on some Node/Windows combos for junctions)
-        if (!id) {
+          // Method 1: realpathSync follows NTFS junctions → last segment is workshop ID
           try {
-            const target = fs.readlinkSync(junctionPath);
-            const candidate = path.basename(target);
+            const realPath = fs.realpathSync(junctionPath);
+            const candidate = path.basename(realPath);
             if (/^\d{7,12}$/.test(candidate)) id = candidate;
           } catch (_) {}
+
+          // Method 2: readlinkSync (works on some Node/Windows combos for junctions)
+          if (!id) {
+            try {
+              const target = fs.readlinkSync(junctionPath);
+              const candidate = path.basename(target);
+              if (/^\d{7,12}$/.test(candidate)) id = candidate;
+            } catch (_) {}
+          }
+
+          if (!id) continue;
+
+          // Store both "@FC_Fish_Equip" and "FC_Fish_Equip" forms, normalised
+          const raw = entry.name.replace(/^@/, '');
+          junctionMap[entry.name.toLowerCase()] = id;
+          junctionMap[('@' + raw).toLowerCase()] = id;
+          junctionMap[raw.toLowerCase()] = id;
+          found++;
         }
-
-        if (!id) continue;
-
-        // Store both "@FC_Fish_Equip" and "FC_Fish_Equip" forms, normalised
-        const raw = entry.name.replace(/^@/, '');
-        junctionMap[entry.name.toLowerCase()] = id;
-        junctionMap[('@' + raw).toLowerCase()] = id;
-        junctionMap[raw.toLowerCase()] = id;
-        found++;
+        if (found > 0) log.info(`[ModCheck] ${junctionFolder} junctions: ${found} name→ID mappings from ${junctionsDir}`);
+      } catch (err) {
+        log.warn(`[ModCheck] Error scanning ${junctionFolder}:`, err.message);
       }
-      if (found > 0) log.info(`[ModCheck] !Workshop junctions: ${found} name→ID mappings from ${junctionsDir}`);
-    } catch (err) {
-      log.warn('[ModCheck] Error scanning !Workshop:', err.message);
     }
   }
 

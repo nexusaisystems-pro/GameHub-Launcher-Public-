@@ -194,4 +194,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   onRptResult: (cb) => ipcRenderer.on('rpt-result', (_e, data) => cb(data)),
   offRptResult: (cb) => ipcRenderer.removeListener('rpt-result', cb),
+
+  getDzsaImportData: () => ipcRenderer.invoke('get-dzsa-import-data'),
+  markImportDone: () => ipcRenderer.invoke('mark-import-done'),
 });

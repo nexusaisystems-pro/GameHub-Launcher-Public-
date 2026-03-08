@@ -456,6 +456,119 @@ ipcMain.handle('query-server-mods', async (_event, { ip, port, name }) => {
   return result;
 });
 
+// ─── DZSA Import ─────────────────────────────────────────────────
+
+function safeReadJson(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function normaliseAddress(addr) {
+  if (!addr) return '';
+  return String(addr)
+    .replace(/^(steam|dayz):\/\/connect\//i, '')
+    .replace(/\/$/, '')
+    .trim();
+}
+
+function findDzsaData() {
+  if (!process.env.APPDATA) {
+    return { found: false, favourites: [], recentServers: [] };
+  }
+  const dzsaPath = path.join(process.env.APPDATA, 'DayZSALauncher');
+  if (!fs.existsSync(dzsaPath)) {
+    return { found: false, favourites: [], recentServers: [] };
+  }
+
+  const rawFavs = safeReadJson(path.join(dzsaPath, 'favourites.json'));
+  const rawRecent = safeReadJson(path.join(dzsaPath, 'recentservers.json'));
+
+  const favourites = [];
+  if (Array.isArray(rawFavs)) {
+    for (const entry of rawFavs) {
+      const address = normaliseAddress(entry?.ip ? `${entry.ip}:${entry.port || 2302}` : entry?.address || entry);
+      if (address) favourites.push({ address, name: entry?.name || '' });
+    }
+  }
+
+  const recentServers = [];
+  if (Array.isArray(rawRecent)) {
+    for (const entry of rawRecent) {
+      const address = normaliseAddress(entry?.ip ? `${entry.ip}:${entry.port || 2302}` : entry?.address || entry);
+      if (address) recentServers.push({
+        address,
+        name: entry?.name || '',
+        lastJoined: entry?.lastJoined || entry?.date || entry?.lastPlayed || null,
+      });
+    }
+  }
+
+  log.info(`[DZSA] Found data: ${favourites.length} favourites, ${recentServers.length} recent servers`);
+  return { found: true, favCount: favourites.length, recentCount: recentServers.length, favourites, recentServers };
+}
+
+async function parseRptFileForServer(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    const content = await fs.promises.readFile(filePath, 'utf8');
+    const match = content.match(/-connect=([\d.]+)\s+-port=(\d+)/);
+    if (!match) return null;
+    return { address: `${match[1]}:${match[2]}`, date: stat.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+async function getAllRptHistory() {
+  if (!process.env.LOCALAPPDATA) return [];
+  const rptDir = path.join(process.env.LOCALAPPDATA, 'DayZ');
+  let files;
+  try {
+    files = fs.readdirSync(rptDir).filter(f => f.endsWith('.RPT'));
+  } catch {
+    return [];
+  }
+
+  const BATCH = 10;
+  const results = [];
+  for (let i = 0; i < files.length; i += BATCH) {
+    const batch = files.slice(i, i + BATCH);
+    const parsed = await Promise.all(
+      batch.map(f => parseRptFileForServer(path.join(rptDir, f)))
+    );
+    for (const r of parsed) if (r) results.push(r);
+  }
+
+  const map = new Map();
+  for (const { address, date } of results) {
+    if (!map.has(address) || date > map.get(address)) map.set(address, date);
+  }
+  return Array.from(map.entries())
+    .map(([address, date]) => ({ address, date }))
+    .sort((a, b) => b.date - a.date);
+}
+
+ipcMain.handle('get-dzsa-import-data', async () => {
+  if (store.get('dzsaImportDone')) {
+    return { dzsa: { found: false }, rptHistory: [] };
+  }
+  const [dzsaData, rptHistory] = await Promise.all([
+    Promise.resolve(findDzsaData()),
+    getAllRptHistory(),
+  ]);
+  log.info(`[DZSA] Import scan: dzsa.found=${dzsaData.found} rptHistory=${rptHistory.length}`);
+  return { dzsa: dzsaData, rptHistory };
+});
+
+ipcMain.handle('mark-import-done', async () => {
+  store.set('dzsaImportDone', true);
+  log.info('[DZSA] Import marked as done');
+  return true;
+});
+
 // ─── RPT Log Watcher ─────────────────────────────────────────────
 
 async function readAndReportRpt(ip, port, preSessionMtime, win) {
