@@ -50,7 +50,7 @@ function handleDeepLink(url) {
     if (parsed.hostname === 'auth-complete') {
       log.info('[DeepLink] Auth complete — reloading app window to pick up session');
       if (mainWindow) {
-        mainWindow.loadURL('http://localhost:5000');
+        mainWindow.loadURL(BACKEND_URL);
         mainWindow.focus();
       }
       return;
