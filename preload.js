@@ -149,7 +149,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   unsubscribeFromModsBulk: async () => ({ success: false, results: [], successful: 0, total: 0, error: 'Not implemented in Phase 1' }),
   openModInWorkshop: async (data) => {
     if (data?.workshopId) {
-      require('electron').shell.openExternal(`https://steamcommunity.com/sharedfiles/filedetails/?id=${data.workshopId}`);
+      return require('electron').shell.openExternal(`steam://url/CommunityFilePage/${data.workshopId}`);
     }
   },
   steamConnect: (address) => {
