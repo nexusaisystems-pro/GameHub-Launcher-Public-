@@ -2,27 +2,84 @@ const path = require('path');
 const fs = require('fs');
 const log = require('electron-log');
 const { getSteamLibraries } = require('./steamLauncher');
+const { readVdf } = require('./vdfParser');
 
 const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: boolean, timeUpdated: number|null }
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const RECENT_WINDOW_S = 72 * 60 * 60; // mods updated within this window may not be on servers yet
 
-function getModFolderMtimes(modIds, steamPath) {
-  const mtimes = {};
+/**
+ * Read appworkshop_221100.acf from a single Steam library path.
+ * Returns a Map of workshopId → { size, timeupdated, timetouched }.
+ * Skips entries with size === 0 (download incomplete / Steam pre-write).
+ * timetouched lives in WorkshopItemDetails, not WorkshopItemsInstalled — cross-ref required.
+ */
+function readWorkshopAcf(libraryPath) {
+  const acfPath = path.join(libraryPath, 'steamapps', 'workshop', 'appworkshop_221100.acf');
+  const parsed = readVdf(acfPath);
+  if (!parsed) return new Map();
+
+  const appWorkshop = parsed?.AppWorkshop ?? {};
+  const installed   = appWorkshop?.WorkshopItemsInstalled ?? {};
+  const details     = appWorkshop?.WorkshopItemDetails ?? {};
+
+  const result = new Map();
+  for (const [id, data] of Object.entries(installed)) {
+    const size = parseInt(data?.size ?? '0', 10);
+    if (size === 0) continue; // skip incomplete downloads
+    result.set(id, {
+      size,
+      timeupdated: parseInt(data?.timeupdated ?? '0', 10),
+      timetouched: parseInt(details[id]?.timetouched ?? '0', 10),
+    });
+  }
+  return result;
+}
+
+/**
+ * Build a combined ACF map across all Steam libraries.
+ * Returns Map<workshopId, { size, timeupdated, timetouched }>.
+ */
+function buildAcfMap(steamPath) {
   const libraries = getSteamLibraries(steamPath);
+  const combined = new Map();
   for (const lib of libraries) {
-    const workshopDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100');
-    for (const modId of modIds) {
-      if (mtimes[modId] !== undefined) continue;
-      const modDir = path.join(workshopDir, modId);
+    const libMap = readWorkshopAcf(lib);
+    for (const [id, data] of libMap) {
+      if (!combined.has(id)) combined.set(id, data);
+    }
+  }
+  return combined;
+}
+
+/**
+ * Get local mod timestamps for update checking.
+ * Prefers ACF timeupdated (accurate) over filesystem mtime (weak proxy).
+ * Falls back to filesystem mtime if a mod ID isn't in the ACF.
+ */
+function getModLocalTimestamps(modIds, steamPath) {
+  const timestamps = {};
+  const acfMap = buildAcfMap(steamPath);
+
+  for (const id of modIds) {
+    const acfEntry = acfMap.get(id);
+    if (acfEntry && acfEntry.timeupdated > 0) {
+      timestamps[id] = acfEntry.timeupdated;
+      continue;
+    }
+    // Fallback: filesystem mtime
+    const libraries = getSteamLibraries(steamPath);
+    for (const lib of libraries) {
+      const modDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100', id);
       try {
         if (fs.existsSync(modDir)) {
-          mtimes[modId] = fs.statSync(modDir).mtimeMs / 1000;
+          timestamps[id] = fs.statSync(modDir).mtimeMs / 1000;
+          break;
         }
       } catch (_) {}
     }
   }
-  return mtimes;
+  return timestamps;
 }
 
 async function fetchWorkshopTimeUpdated(modIds) {
@@ -87,8 +144,9 @@ async function checkModUpdates(modIds, steamPath) {
 
   if (uncached.length > 0) {
     const chunks = chunkArray(uncached, 100);
-    const [mtimes, chunkResults] = await Promise.all([
-      Promise.resolve(getModFolderMtimes(uncached, steamPath)),
+    // Use ACF timeupdated for local timestamps (accurate) — falls back to filesystem mtime
+    const [localTimestamps, chunkResults] = await Promise.all([
+      Promise.resolve(getModLocalTimestamps(uncached, steamPath)),
       Promise.all(chunks.map(fetchWorkshopTimeUpdated)),
     ]);
 
@@ -97,7 +155,7 @@ async function checkModUpdates(modIds, steamPath) {
     apiError = !anyChunkSucceeded;
 
     for (const id of uncached) {
-      if (mtimes[id] === undefined) {
+      if (localTimestamps[id] === undefined) {
         continue;
       }
       // Partial API failure: mods from failed chunks are treated as up-to-date (needsUpdate = false).
@@ -105,7 +163,7 @@ async function checkModUpdates(modIds, steamPath) {
       // Explicit Number() coercion: fetchWorkshopTimeUpdated already converts, but this guards
       // against any future change to that function returning a string or undefined.
       const timeUpdated = apiResults[id] !== undefined ? Number(apiResults[id]) : null;
-      const needsUpdate = timeUpdated !== null && timeUpdated > mtimes[id] + 60;
+      const needsUpdate = timeUpdated !== null && timeUpdated > localTimestamps[id] + 60;
       UPDATE_CACHE.set(id, { checkedAt: now, needsUpdate, timeUpdated });
       cacheHits.push({ id, needsUpdate, timeUpdated });
     }
@@ -201,28 +259,64 @@ function scanInstalledMods(steamPath) {
   if (!steamPath) return { installedIds: [], nameMap: {}, junctionMap: {} };
 
   const libraries = getSteamLibraries(steamPath);
+
+  // Primary: read appworkshop_221100.acf for enriched data (size, timeupdated, timetouched)
+  // This is faster than directory enumeration and gives accurate timestamps.
+  const acfMap = new Map();
+  for (const lib of libraries) {
+    const libMap = readWorkshopAcf(lib);
+    for (const [id, data] of libMap) {
+      if (!acfMap.has(id)) acfMap.set(id, data);
+    }
+  }
+
   const installedIds = [];
   const nameMap = {};
 
-  for (const lib of libraries) {
-    const workshopDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100');
-    if (!fs.existsSync(workshopDir)) continue;
-
-    try {
-      const entries = fs.readdirSync(workshopDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory() && /^\d+$/.test(entry.name)) {
-          const modDir = path.join(workshopDir, entry.name);
-          const files = fs.readdirSync(modDir);
-          if (files.length > 0) {
-            installedIds.push(entry.name);
+  if (acfMap.size > 0) {
+    // ACF path: use mod IDs from ACF, resolve names from meta.cpp
+    log.info(`[ModCheck] Using ACF data — ${acfMap.size} mods found in appworkshop_221100.acf`);
+    for (const [id, acfData] of acfMap) {
+      installedIds.push({ workshopId: id, ...acfData });
+      // Read meta.cpp name from disk for junction map
+      for (const lib of libraries) {
+        const modDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100', id);
+        try {
+          if (fs.existsSync(modDir)) {
             const name = readModName(modDir);
-            if (name) nameMap[entry.name] = name;
+            if (name) nameMap[id] = name;
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+  } else {
+    // Fallback: filesystem directory enumeration (handles partial installs / missing ACF)
+    log.info('[ModCheck] ACF not available — falling back to directory scan');
+    for (const lib of libraries) {
+      const workshopDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100');
+      if (!fs.existsSync(workshopDir)) continue;
+      try {
+        const entries = fs.readdirSync(workshopDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.isDirectory() && /^\d+$/.test(entry.name)) {
+            const modDir = path.join(workshopDir, entry.name);
+            try {
+              const files = fs.readdirSync(modDir);
+              if (files.length > 0) {
+                const alreadyFound = installedIds.some(m => (m.workshopId ?? m) === entry.name);
+                if (!alreadyFound) {
+                  installedIds.push({ workshopId: entry.name, size: 0, timeupdated: 0, timetouched: 0 });
+                  const name = readModName(modDir);
+                  if (name) nameMap[entry.name] = name;
+                }
+              }
+            } catch (_) {}
           }
         }
+      } catch (err) {
+        log.warn('[ModCheck] Error scanning', workshopDir, err.message);
       }
-    } catch (err) {
-      log.warn('[ModCheck] Error scanning', workshopDir, err.message);
     }
   }
 
@@ -234,7 +328,8 @@ function scanInstalledMods(steamPath) {
 
 function checkMods(requiredIds, steamPath) {
   const { installedIds: allInstalled, nameMap, junctionMap } = scanInstalledMods(steamPath);
-  const installed = new Set(allInstalled);
+  // installedIds is now Array<{ workshopId, size, timeupdated, timetouched }> — extract IDs for set lookup
+  const installed = new Set(allInstalled.map(m => m.workshopId ?? m));
 
   // Normalise: lowercase, strip @/whitespace/_/-, then strip trailing version suffix.
   // Underscores are already removed by the first replace, so no _? prefix needed on the version regex.

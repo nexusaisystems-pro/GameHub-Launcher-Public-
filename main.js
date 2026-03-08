@@ -4,7 +4,7 @@ const fs = require('fs');
 const { exec } = require('child_process');
 const Store = require('electron-store');
 const log = require('electron-log');
-const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries } = require('./steamLauncher');
+const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries, getLocalDayZBuild } = require('./steamLauncher');
 const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 const { findLatestRpt, parseRptLog } = require('./rptParser');
@@ -415,8 +415,15 @@ ipcMain.handle('check-mod-updates', async (_event, { modIds }) => {
 ipcMain.handle('get-installed-mods', async () => {
   const steamPath = store.get('steamPath');
   if (!steamPath) return [];
+  // Returns Array<{ workshopId, size, timeupdated, timetouched }> — enriched from appworkshop_221100.acf
   const { installedIds } = scanInstalledMods(steamPath);
   return installedIds;
+});
+
+ipcMain.handle('get-dayz-build', async () => {
+  const steamPath = store.get('steamPath');
+  if (!steamPath) return null;
+  return getLocalDayZBuild(steamPath);
 });
 
 // ─── IPC: Log forwarding ─────────────────────────────────────────

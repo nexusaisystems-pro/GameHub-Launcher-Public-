@@ -2,6 +2,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const log = require('electron-log');
+const { readVdf } = require('./vdfParser');
 
 const DEFAULT_STEAM_PATHS = [
   'C:\\Program Files (x86)\\Steam\\steam.exe',
@@ -281,9 +282,38 @@ function launchDayZWithMods(settings, ip, port, mods) {
   });
 }
 
+/**
+ * Parse appmanifest_221100.acf from any Steam library to get the local DayZ build ID.
+ * Note: ACF uses mixed casing — buildid is lowercase, LastUpdated is PascalCase.
+ * Returns { buildid: string, lastUpdated: number } or null if DayZ is not found.
+ */
+function getLocalDayZBuild(steamPath) {
+  const libraries = getSteamLibraries(steamPath);
+  for (const lib of libraries) {
+    const manifestPath = path.join(lib, 'steamapps', 'appmanifest_221100.acf');
+    const parsed = readVdf(manifestPath);
+    if (!parsed) continue;
+
+    const state = parsed?.AppState;
+    if (!state) continue;
+
+    // buildid is lowercase in the file; LastUpdated is PascalCase — Steam ACF has mixed casing
+    const buildid = state.buildid ?? state.BuildId ?? state.buildId ?? null;
+    const lastUpdated = parseInt(state.LastUpdated ?? state.lastupdated ?? '0', 10);
+
+    if (buildid) {
+      log.info(`[Steam] Local DayZ build: ${buildid} (lastUpdated: ${lastUpdated})`);
+      return { buildid: String(buildid), lastUpdated };
+    }
+  }
+  log.warn('[Steam] appmanifest_221100.acf not found in any library');
+  return null;
+}
+
 module.exports = {
   findSteamPath,
   findDayZPath,
   getSteamLibraries,
   launchDayZWithMods,
+  getLocalDayZBuild,
 };
