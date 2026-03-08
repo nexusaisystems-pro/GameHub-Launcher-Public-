@@ -110,6 +110,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('auth-token-received', handler);
     return () => ipcRenderer.removeListener('auth-token-received', handler);
   },
+  // Pull model: renderer calls this after mounting to drain any token that arrived
+  // before React's useEffect registered the onAuthTokenReceived listener.
+  getPendingAuthToken: () => ipcRenderer.invoke('get-pending-auth-token'),
   // ─── Stubs: not needed for this flow ────────────────────────────
   getAuthUser: async () => null,
   openLogin: async () => {},

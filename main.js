@@ -40,6 +40,10 @@ let mainWindow;
 // pendingDeepLink holds a parsed payload when mainWindow doesn't exist yet
 // (macOS cold-launch: open-url fires before app.whenReady completes).
 let pendingDeepLink = null;
+// pendingAuthToken holds a ghb_ token from a gamehub://auth-complete deep link.
+// The renderer pulls it via get-pending-auth-token IPC after mounting its listener,
+// avoiding the race where the push IPC fired before React's useEffect registered.
+let pendingAuthToken = null;
 
 // Safe query-param extractor for custom-protocol deep links (gamehub://)
 // new URL() handles these fine in modern Node but a regex fallback avoids edge cases.
@@ -60,13 +64,15 @@ function handleDeepLink(url) {
 
     if (parsed.hostname === 'auth-complete') {
       const token = getDeepLinkParam(url, 'token');
-      log.info('[DeepLink] Auth complete — token present:', !!token);
-      if (token) store.set('authToken', token);
+      log.info('[Auth] Deep link token received — mainWindow:', !!mainWindow, 'token prefix:', token ? token.substring(0, 6) : 'none');
+      if (token) {
+        store.set('authToken', token);
+        pendingAuthToken = token; // renderer pulls this via get-pending-auth-token after mounting
+      }
       if (mainWindow) {
-        // Register BEFORE loadURL — event may fire before listener attaches otherwise
-        mainWindow.webContents.once('did-finish-load', () => {
-          if (token) mainWindow.webContents.send('auth-token-received', token);
-        });
+        // Reload so initAuth() and the pull check both run with the new token in store.
+        // No push IPC here — did-finish-load fires before React's useEffect registers its listener,
+        // so push was a race. The renderer now pulls via get-pending-auth-token instead.
         mainWindow.loadURL(BACKEND_URL);
         mainWindow.focus();
       }
@@ -197,13 +203,13 @@ function createWindow() {
     const dayzOk = dayzPath && fs.existsSync(dayzPath);
 
     // Windows cold-start: if the app was launched via a gamehub:// URL, parse it into
-    // pendingDeepLink NOW — before desktop-ready is sent — so the renderer can pull it
-    // synchronously inside onDesktopReady without any timing race.
+    // pendingDeepLink / pendingAuthToken NOW — before desktop-ready is sent — so the
+    // renderer can pull synchronously inside onDesktopReady without any timing race.
     const startUrl = process.argv.find(arg => arg.startsWith('gamehub://'));
-    if (startUrl && !pendingDeepLink) {
+    if (startUrl) {
       try {
         const parsed = new URL(startUrl);
-        if (parsed.hostname === 'join') {
+        if (parsed.hostname === 'join' && !pendingDeepLink) {
           const serverAddress = parsed.searchParams.get('server') || '';
           const modsParam = parsed.searchParams.get('mods') || '';
           const serverName = decodeURIComponent(parsed.searchParams.get('name') || '');
@@ -219,6 +225,13 @@ function createWindow() {
             serverInfo: null,
           };
           log.info('[DeepLink] Cold-start argv set before desktop-ready:', { serverAddress, serverName, modCount: modIds.length });
+        } else if (parsed.hostname === 'auth-complete') {
+          const token = getDeepLinkParam(startUrl, 'token');
+          if (token) {
+            store.set('authToken', token);
+            pendingAuthToken = token;
+            log.info('[Auth] Cold-start argv auth token saved — prefix:', token.substring(0, 6));
+          }
         }
       } catch (err) {
         log.error('[DeepLink] Cold-start argv parse failed:', err.message);
@@ -411,6 +424,16 @@ ipcMain.handle('get-pending-deep-link', () => {
   const link = pendingDeepLink;
   pendingDeepLink = null;
   return link;
+});
+
+// Pull model for auth tokens from gamehub://auth-complete deep links.
+// Renderer calls this after mounting (inside useEffect) so there is no race with React startup.
+// Clears pendingAuthToken so it is consumed exactly once.
+ipcMain.handle('get-pending-auth-token', () => {
+  const token = pendingAuthToken;
+  pendingAuthToken = null;
+  if (token) log.info('[Auth] Renderer pulled pending auth token — prefix:', token.substring(0, 6));
+  return token || null;
 });
 
 ipcMain.handle('browse-folder', async (_event, { title }) => {
