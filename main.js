@@ -126,6 +126,10 @@ function autoDetectPaths() {
 function createWindow() {
   const bounds = store.get('windowBounds');
 
+  // One-time guard: did-finish-load fires on every navigation (redirects, auth, etc).
+  // Only send desktop-ready on the first fire per window session.
+  let desktopReadySent = false;
+
   mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
@@ -134,6 +138,7 @@ function createWindow() {
     title: 'GameHub Launcher',
     icon: path.join(__dirname, 'build', 'icon.png'),
     backgroundColor: '#0a0a0a',
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -141,9 +146,24 @@ function createWindow() {
     }
   });
 
+  // Show the window only after Chromium has painted the first frame — eliminates
+  // the blank dark window shown while gamehublauncher.com loads over the network.
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+
+  // Safety net: show after 5 s regardless, in case ready-to-show never fires
+  // (e.g. page load failure or network error).
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  }, 5000);
+
   mainWindow.loadURL(BACKEND_URL);
 
   mainWindow.webContents.on('did-finish-load', () => {
+    if (desktopReadySent) return;
+    desktopReadySent = true;
+
     const steamPath = store.get('steamPath');
     const dayzPath = store.get('dayzPath');
     const steamOk = steamPath && fs.existsSync(path.join(steamPath, 'steam.exe'));
