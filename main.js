@@ -46,6 +46,16 @@ function handleDeepLink(url) {
   try {
     log.info('[DeepLink] Received:', url);
     const parsed = new URL(url);
+
+    if (parsed.hostname === 'auth-complete') {
+      log.info('[DeepLink] Auth complete — reloading app window to pick up session');
+      if (mainWindow) {
+        mainWindow.loadURL('http://localhost:5000');
+        mainWindow.focus();
+      }
+      return;
+    }
+
     if (parsed.hostname !== 'join') {
       log.warn('[DeepLink] Unknown path:', parsed.hostname);
       return;
