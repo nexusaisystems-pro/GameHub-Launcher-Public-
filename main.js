@@ -41,6 +41,17 @@ let mainWindow;
 // (macOS cold-launch: open-url fires before app.whenReady completes).
 let pendingDeepLink = null;
 
+// Safe query-param extractor for custom-protocol deep links (gamehub://)
+// new URL() handles these fine in modern Node but a regex fallback avoids edge cases.
+function getDeepLinkParam(url, key) {
+  try {
+    return new URL(url).searchParams.get(key);
+  } catch {
+    const match = url.match(new RegExp('[?&]' + key + '=([^&]*)'));
+    return match ? decodeURIComponent(match[1]) : null;
+  }
+}
+
 // MUST be defined at module level — open-url can fire before app.whenReady on macOS.
 function handleDeepLink(url) {
   try {
@@ -48,8 +59,14 @@ function handleDeepLink(url) {
     const parsed = new URL(url);
 
     if (parsed.hostname === 'auth-complete') {
-      log.info('[DeepLink] Auth complete — reloading app window to pick up session');
+      const token = getDeepLinkParam(url, 'token');
+      log.info('[DeepLink] Auth complete — token present:', !!token);
+      if (token) store.set('authToken', token);
       if (mainWindow) {
+        // Register BEFORE loadURL — event may fire before listener attaches otherwise
+        mainWindow.webContents.once('did-finish-load', () => {
+          if (token) mainWindow.webContents.send('auth-token-received', token);
+        });
         mainWindow.loadURL(BACKEND_URL);
         mainWindow.focus();
       }
@@ -1067,6 +1084,10 @@ ipcMain.handle('get-session-id', async () => {
   }
   return sessionId;
 });
+
+ipcMain.handle('get-auth-token', () => store.get('authToken', null));
+ipcMain.handle('set-auth-token', (_event, token) => { store.set('authToken', token); });
+ipcMain.handle('logout', () => { store.delete('authToken'); });
 
 // ─── IPC: Utility ────────────────────────────────────────────────
 

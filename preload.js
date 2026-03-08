@@ -100,14 +100,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveFavorites: (data) => ipcRenderer.invoke('save-favorites', data),
   getSessionId: () => ipcRenderer.invoke('get-session-id'),
 
-  // ─── Stubs: Auth (not needed for desktop) ─────────────────────
-  getAuthToken: async () => null,
+  // ─── Auth ───────────────────────────────────────────────────────
+  getAuthToken: () => ipcRenderer.invoke('get-auth-token'),
+  setAuthToken: (token) => ipcRenderer.invoke('set-auth-token', token),
+  logout: () => ipcRenderer.invoke('logout'),
+  // Returns a cleanup fn — call in useEffect return to prevent listener leaks on hot reload
+  onAuthTokenReceived: (cb) => {
+    const handler = (_event, token) => cb(token);
+    ipcRenderer.on('auth-token-received', handler);
+    return () => ipcRenderer.removeListener('auth-token-received', handler);
+  },
+  // ─── Stubs: not needed for this flow ────────────────────────────
   getAuthUser: async () => null,
   openLogin: async () => {},
-  logout: async () => {},
-  getSteamId: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  validateSession: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  linkSteamAccount: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
+  getSteamId: async () => ({ success: false, error: 'Not implemented' }),
+  validateSession: async () => ({ success: false, error: 'Not implemented' }),
+  linkSteamAccount: async () => ({ success: false, error: 'Not implemented' }),
 
   // ─── Phase 2: Implemented ──────────────────────────────────────
   // data?. guards against null/undefined data before property access.
