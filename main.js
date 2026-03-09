@@ -21,6 +21,24 @@ let steamClient = null;
 // Memory impact is negligible. Not cleared between server joins by design.
 const modPreviousStates = new Map();
 
+// Module-level cache for Steam library paths — avoids N filesystem reads per poll tick.
+// Invalidated when the user changes their Steam path in Settings.
+let _steamLibsCache = null;
+let _steamLibsCacheTime = 0;
+const STEAM_LIBS_CACHE_TTL = 30_000; // 30 seconds
+
+function getCachedSteamLibraries() {
+  const steamPath = store.get('steamPath') || null;
+  if (!steamPath) return [];
+  const now = Date.now();
+  if (_steamLibsCache && (now - _steamLibsCacheTime) < STEAM_LIBS_CACHE_TTL) {
+    return _steamLibsCache;
+  }
+  _steamLibsCache = getSteamLibraries(steamPath);
+  _steamLibsCacheTime = now;
+  return _steamLibsCache;
+}
+
 const BACKEND_URL = process.env.NODE_ENV === 'development'
   ? 'http://localhost:5000'
   : 'https://gamehublauncher.com';
@@ -343,8 +361,22 @@ app.whenReady().then(() => {
       }
     }
     if (runCbFn) {
-      setInterval(runCbFn, 1000);
-      log.info('[Steamworks] runCallbacks loop started (1s)');
+      let runCbBusy = false;
+      setInterval(() => {
+        if (runCbBusy) {
+          log.warn('[Steamworks] runCallbacks skipped — previous call still executing');
+          return;
+        }
+        runCbBusy = true;
+        try {
+          runCbFn();
+        } catch (e) {
+          log.warn('[Steamworks] runCallbacks error:', e?.message ?? e);
+        } finally {
+          runCbBusy = false;
+        }
+      }, 1000);
+      log.info('[Steamworks] runCallbacks loop started (1s, guarded)');
     } else {
       log.warn(`[Steamworks] runCallbacks not found — tried: ${candidates.map(c => c[0]).join(', ')}`);
     }
@@ -413,7 +445,10 @@ ipcMain.handle('load-settings', async () => {
 });
 
 ipcMain.handle('save-settings', async (_event, settings) => {
-  if (settings.steamPath !== undefined) store.set('steamPath', settings.steamPath);
+  if (settings.steamPath !== undefined) {
+    store.set('steamPath', settings.steamPath);
+    _steamLibsCache = null; // invalidate library cache when Steam path changes
+  }
   if (settings.dayzPath !== undefined) store.set('dayzPath', settings.dayzPath);
   if (settings.additionalParameters !== undefined) store.set('additionalParameters', settings.additionalParameters);
   if (settings.logReportConsent !== undefined) store.set('logReportConsent', Boolean(settings.logReportConsent));
@@ -951,6 +986,10 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
   const ids = workshopIds || [];
   if (ids.length === 0) return { success: true, progress: {} };
 
+  // Fetch library paths once per invocation using a 30s module-level TTL cache.
+  // Previously this called getSteamLibraries() inside the per-mod loop (N disk reads per tick).
+  const libraries = getCachedSteamLibraries();
+
   const progress = {};
   for (const modId of ids) {
     let modState = 'subscribed';
@@ -992,23 +1031,45 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
       modState = 'error';
     }
 
-    // Filesystem fallback: covers three cases —
-    //   1. Steamworks returned a stuck/unuseful state (subscribed/error)
-    //   2. Steamworks says "downloading" but dlInfo=0/0 — this is the "Update Paused"
-    //      signal (e.g. disk space full). Check disk: if content folder exists, mod is
-    //      actually done; if nothing is on disk, mark as "pending" so the UI stops
-    //      showing false download progress.
-    //   3. Steamworks says "downloading" but the content folder already exists on disk —
-    //      download completed but the state flag wasn't cleared (runCallbacks gap).
-    const needsFsCheck = (
+    // ── Two-pass filesystem fallback ──────────────────────────────────────────
+    //
+    // Pass 1 — CHEAP (downloading with valid dlInfo):
+    //   Only checks whether the content directory exists. Catches the case where the
+    //   download is complete but the Steamworks callback hasn't fired yet (runCallbacks
+    //   gap). Does NOT call getFolderSize — avoids blocking the main thread for large
+    //   mods that have thousands of files in the staging directory.
+    //
+    // Pass 2 — FULL (subscribed / error / downloading with 0/0 dlInfo):
+    //   Calls getModProgressFromFilesystem() which includes the recursive getFolderSize
+    //   scan. Only runs when Steamworks data is genuinely absent or broken (paused
+    //   download, stuck "subscribed" state, or Steamworks not available).
+    //
+    // The previous code had `|| modState === 'downloading'` as a catch-all, which forced
+    // the expensive getFolderSize scan for ALL downloading mods on every tick.
+
+    const dlInfoTotal = Number(dlInfo?.total ?? 0);
+    const dlInfoCurrent = Number(dlInfo?.current ?? 0);
+
+    if (modState === 'downloading' && (dlInfoTotal > 0 || dlInfoCurrent > 0)) {
+      // Pass 1: cheap content-dir check — no getFolderSize recursion
+      for (const lib of libraries) {
+        const contentDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100', modId);
+        try {
+          if (fs.existsSync(contentDir) && fs.readdirSync(contentDir).length > 0) {
+            log.info(`[Progress] Mod ${modId}: content dir exists → installed (Steamworks reported downloading)`);
+            modState = 'installed';
+            modProgress = 100;
+            dlInfo = { current: 0, total: 0 };
+            break;
+          }
+        } catch (_) {}
+      }
+    } else if (
       modState === 'subscribed' ||
       modState === 'error' ||
-      (modState === 'downloading' && Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0) ||
-      modState === 'downloading'
-    );
-    if (needsFsCheck) {
-      const steamPath = store.get('steamPath') || null;
-      const libraries = steamPath ? getSteamLibraries(steamPath) : [];
+      (modState === 'downloading' && dlInfoTotal === 0 && dlInfoCurrent === 0)
+    ) {
+      // Pass 2: full filesystem check including getFolderSize — only when truly needed
       if (libraries.length > 0) {
         const fsResult = getModProgressFromFilesystem(modId, libraries);
         if (fsResult) {
@@ -1021,7 +1082,7 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
               log.info(`[Progress] Mod ${modId}: filesystem override → installed (Steamworks reported ${prevModState})`);
             }
             dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
-          } else if (modState !== 'downloading' || (Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0)) {
+          } else if (modState !== 'downloading' || (dlInfoTotal === 0 && dlInfoCurrent === 0)) {
             // Only replace a non-downloading Steamworks state, or a 0/0 paused state, with filesystem data
             const prevModState = modState;
             modState = fsResult.state;
@@ -1031,7 +1092,7 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
             }
             dlInfo = { current: fsResult.bytesDownloaded, total: fsResult.bytesTotal };
           }
-        } else if (modState === 'downloading' && Number(dlInfo?.total ?? 0) === 0 && Number(dlInfo?.current ?? 0) === 0) {
+        } else if (modState === 'downloading' && dlInfoTotal === 0 && dlInfoCurrent === 0) {
           // dlInfo=0/0 AND nothing on disk — Steam paused this download (e.g. disk space full)
           log.info(`[Progress] Mod ${modId}: detected as paused (dlInfo=0/0, no staging/content on disk)`);
           modState = 'pending';
@@ -1039,8 +1100,9 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
         }
       }
     }
+    // installed / pending: no filesystem check needed
 
-    // Log only on state transitions to prevent spam at 1s poll rate
+    // Log only on state transitions to prevent spam
     const prevState = modPreviousStates.get(modId);
     if (prevState !== modState) {
       log.info(`[Progress] Mod ${modId}: ${prevState ?? 'new'} → ${modState}`);
