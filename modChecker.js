@@ -494,26 +494,6 @@ async function checkWorkshopAvailability(modIds) {
 // Reads Steam's own staging (downloads) and content directories directly.
 // Returns { state, progress, bytesDownloaded, bytesTotal } or null if no info.
 
-function getFolderSize(dir) {
-  let total = 0;
-  try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        total += getFolderSize(full);
-      } else {
-        try { total += fs.statSync(full).size; } catch (_) {}
-      }
-    }
-  } catch (_) {}
-  return total;
-}
-
-// Module-level: tracks previous staging folder sizes for delta-based progress.
-// Key: modId string, Value: { size: number, seenAt: number }
-const _fsStagingCache = new Map();
-
 function getModProgressFromFilesystem(modId, steamLibraries) {
   const id = String(modId);
 
@@ -530,33 +510,25 @@ function getModProgressFromFilesystem(modId, steamLibraries) {
     } catch (_) {}
   }
 
-  // 2. Check downloads (staging) dir — mod is actively downloading
+  // 2. Check downloads (staging) dir — mod is actively being staged by Steam.
+  //    We do NOT call getFolderSize here. Recursively scanning a 10 GB staging
+  //    directory (thousands of temp files) blocks the Electron main thread for
+  //    seconds. With 16+ large mods completing simultaneously, that was fatal.
+  //    A top-level readdirSync (O(1) regardless of nested file count) is enough
+  //    to confirm activity. Byte-accurate progress comes from Steamworks dlInfo.
   for (const lib of steamLibraries) {
     const dlDir = path.join(lib, 'steamapps', 'workshop', 'downloads', '221100', id);
     try {
       if (fs.existsSync(dlDir)) {
-        const currentSize = getFolderSize(dlDir);
-        const prev = _fsStagingCache.get(id);
-        _fsStagingCache.set(id, { size: currentSize, seenAt: Date.now() });
-
-        // Estimate total from a 10% growth delta — rough but better than 0%
-        let progress = 0;
-        if (prev && prev.size > 0 && currentSize > prev.size) {
-          // Extrapolate: if we've grown by X bytes and that took us from prevSize to currentSize,
-          // guess total from the ratio of change. Clamp 1–99 so it never shows 0% or 100%.
-          const delta = currentSize - prev.size;
-          const estimatedTotal = currentSize + delta * 5;
-          progress = Math.min(99, Math.max(1, Math.round((currentSize / estimatedTotal) * 100)));
-        } else {
-          progress = currentSize > 0 ? 5 : 1;
+        let hasContent = false;
+        try {
+          hasContent = fs.readdirSync(dlDir).length > 0;
+        } catch {
+          hasContent = true; // permission error on a non-empty dir → assume content
         }
-
-        return {
-          state: 'downloading',
-          progress,
-          bytesDownloaded: currentSize,
-          bytesTotal: 0,
-        };
+        if (hasContent) {
+          return { state: 'downloading', progress: 5, bytesDownloaded: 0, bytesTotal: 0 };
+        }
       }
     } catch (_) {}
   }

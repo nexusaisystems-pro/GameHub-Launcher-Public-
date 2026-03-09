@@ -1033,25 +1033,25 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
 
     // ── Two-pass filesystem fallback ──────────────────────────────────────────
     //
-    // Pass 1 — CHEAP (downloading with valid dlInfo):
-    //   Only checks whether the content directory exists. Catches the case where the
-    //   download is complete but the Steamworks callback hasn't fired yet (runCallbacks
-    //   gap). Does NOT call getFolderSize — avoids blocking the main thread for large
-    //   mods that have thousands of files in the staging directory.
+    // All filesystem fallback paths are O(1): existsSync + top-level readdirSync only.
+    // getFolderSize (recursive stat of all staging files) has been removed — it blocked
+    // the main thread for seconds when 16+ large mods hit the 0/0 dlInfo window
+    // simultaneously at batch-completion.
     //
-    // Pass 2 — FULL (subscribed / error / downloading with 0/0 dlInfo):
-    //   Calls getModProgressFromFilesystem() which includes the recursive getFolderSize
-    //   scan. Only runs when Steamworks data is genuinely absent or broken (paused
-    //   download, stuck "subscribed" state, or Steamworks not available).
+    // Pass 1 — downloading with valid dlInfo:
+    //   Check content dir existence only. Catches "download done, Steamworks callback
+    //   not yet fired" (runCallbacks gap). O(1).
     //
-    // The previous code had `|| modState === 'downloading'` as a catch-all, which forced
-    // the expensive getFolderSize scan for ALL downloading mods on every tick.
+    // Pass 2 — subscribed / error / downloading with 0/0 dlInfo:
+    //   Calls getModProgressFromFilesystem() which does existsSync + top-level
+    //   readdirSync on the content dir, then the staging dir. O(1). Only runs when
+    //   Steamworks data is genuinely absent or broken.
 
     const dlInfoTotal = Number(dlInfo?.total ?? 0);
     const dlInfoCurrent = Number(dlInfo?.current ?? 0);
 
     if (modState === 'downloading' && (dlInfoTotal > 0 || dlInfoCurrent > 0)) {
-      // Pass 1: cheap content-dir check — no getFolderSize recursion
+      // Pass 1: cheap content-dir check — O(1)
       for (const lib of libraries) {
         const contentDir = path.join(lib, 'steamapps', 'workshop', 'content', '221100', modId);
         try {
@@ -1069,7 +1069,7 @@ ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
       modState === 'error' ||
       (modState === 'downloading' && dlInfoTotal === 0 && dlInfoCurrent === 0)
     ) {
-      // Pass 2: full filesystem check including getFolderSize — only when truly needed
+      // Pass 2: filesystem existence check (O(1)) — only runs when Steamworks data is absent/broken
       if (libraries.length > 0) {
         const fsResult = getModProgressFromFilesystem(modId, libraries);
         if (fsResult) {
