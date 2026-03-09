@@ -6,6 +6,32 @@ const { readVdf } = require('./vdfParser');
 
 const UPDATE_CACHE = new Map(); // modId → { checkedAt: number, needsUpdate: boolean, timeUpdated: number|null }
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+// Cache for scanInstalledMods — rebuilding it requires realpathSync × N junctions (expensive).
+// Keyed by steamPath so a Settings change invalidates automatically.
+// TTL: 2 minutes. Also invalidated by markModsAsUpdated() after a successful install.
+let _scanCache = null;
+let _scanCacheTime = 0;
+let _scanCacheSteamPath = null;
+const SCAN_CACHE_TTL = 2 * 60 * 1000;
+
+function getCachedScanResult(steamPath) {
+  const now = Date.now();
+  if (_scanCache && _scanCacheSteamPath === steamPath && (now - _scanCacheTime) < SCAN_CACHE_TTL) {
+    log.info('[ModCheck] scanInstalledMods cache HIT — skipping realpathSync loop');
+    return _scanCache;
+  }
+  log.info('[ModCheck] scanInstalledMods cache MISS — running full scan');
+  _scanCache = scanInstalledMods(steamPath);
+  _scanCacheTime = now;
+  _scanCacheSteamPath = steamPath;
+  return _scanCache;
+}
+
+function invalidateScanCache() {
+  _scanCache = null;
+}
+
 const RECENT_WINDOW_S = 72 * 60 * 60; // mods updated within this window may not be on servers yet
 
 // Grace stamps: written after a successful GameHub-managed update.
@@ -42,6 +68,7 @@ function markModsAsUpdated(modIds) {
     }
   }
   log.info(`[ModUpdate] Marked ${modIds.length} mod(s) as updated via grace stamps`);
+  invalidateScanCache();
 }
 
 /**
@@ -379,7 +406,7 @@ function scanInstalledMods(steamPath) {
 }
 
 function checkMods(requiredIds, steamPath) {
-  const { installedIds: allInstalled, nameMap, junctionMap } = scanInstalledMods(steamPath);
+  const { installedIds: allInstalled, nameMap, junctionMap } = getCachedScanResult(steamPath);
   // installedIds is now Array<{ workshopId, size, timeupdated, timetouched }> — extract IDs for set lookup
   const installed = new Set(allInstalled.map(m => m.workshopId ?? m));
 
@@ -545,4 +572,5 @@ module.exports = {
   getModProgressFromFilesystem,
   markModsAsUpdated,
   setStampsPath,
+  invalidateScanCache,
 };

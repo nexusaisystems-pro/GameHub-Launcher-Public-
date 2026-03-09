@@ -5,7 +5,7 @@ const { exec } = require('child_process');
 const Store = require('electron-store');
 const log = require('electron-log');
 const { findSteamPath, findDayZPath, launchDayZWithMods, getSteamLibraries, getLocalDayZBuild } = require('./steamLauncher');
-const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem, markModsAsUpdated, setStampsPath } = require('./modChecker');
+const { checkMods, scanInstalledMods, buildJunctionNameMap, checkModUpdates, checkWorkshopAvailability, getModProgressFromFilesystem, markModsAsUpdated, setStampsPath, invalidateScanCache } = require('./modChecker');
 const { queryServerModIds } = require('./a2sQuery');
 const { findLatestRpt, parseRptLog } = require('./rptParser');
 
@@ -448,6 +448,7 @@ ipcMain.handle('save-settings', async (_event, settings) => {
   if (settings.steamPath !== undefined) {
     store.set('steamPath', settings.steamPath);
     _steamLibsCache = null; // invalidate library cache when Steam path changes
+    invalidateScanCache();
   }
   if (settings.dayzPath !== undefined) store.set('dayzPath', settings.dayzPath);
   if (settings.additionalParameters !== undefined) store.set('additionalParameters', settings.additionalParameters);
@@ -502,6 +503,7 @@ ipcMain.handle('check-mod-updates', async (_event, { modIds }) => {
 
 ipcMain.handle('mark-mods-updated', async (_event, { modIds }) => {
   markModsAsUpdated(modIds || []);
+  invalidateScanCache();
   return { success: true };
 });
 
