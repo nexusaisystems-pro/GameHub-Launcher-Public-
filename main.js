@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { exec } = require('child_process');
 const Store = require('electron-store');
 const log = require('electron-log');
@@ -1207,6 +1208,19 @@ ipcMain.handle('open-log-folder', async () => {
 });
 
 // ─── IPC: Log Consent ────────────────────────────────────────────
+ipcMain.handle('get-disk-space', async () => {
+  try {
+    const checkPath = store.get('dayzPath') || os.homedir();
+    const stats = await fs.promises.statfs(checkPath);
+    return {
+      availableBytes: stats.bavail * stats.bsize,
+      totalBytes: stats.blocks * stats.bsize,
+    };
+  } catch {
+    return null;
+  }
+});
+
 ipcMain.handle('get-log-consent', () => store.get('logReportConsent', false));
 ipcMain.handle('set-log-consent', (_event, value) => {
   store.set('logReportConsent', Boolean(value));

@@ -211,4 +211,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   getDzsaImportData: () => ipcRenderer.invoke('get-dzsa-import-data'),
   markImportDone: () => ipcRenderer.invoke('mark-import-done'),
+  getDiskSpace: () => ipcRenderer.invoke('get-disk-space'),
 });
