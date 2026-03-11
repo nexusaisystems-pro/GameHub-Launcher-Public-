@@ -159,8 +159,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getModsWithMetadata: async () => ({ success: false, mods: [], totalSize: 0, totalMods: 0 }),
   getUnusedMods: async () => ({ success: false, unusedMods: [], reclaimableSpace: 0, unusedCount: 0, activeServerCount: 0 }),
   refreshSingleMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  unsubscribeFromMod: async () => ({ success: false, error: 'Not implemented in Phase 1' }),
-  unsubscribeFromModsBulk: async () => ({ success: false, results: [], successful: 0, total: 0, error: 'Not implemented in Phase 1' }),
+  unsubscribeFromMod: (data) => ipcRenderer.invoke('unsubscribe-mods', { workshopIds: [data.workshopId] }),
+  unsubscribeFromModsBulk: (data) => ipcRenderer.invoke('unsubscribe-mods', { workshopIds: data.workshopIds }),
   openModInWorkshop: async (data) => {
     if (data?.workshopId) {
       return require('electron').shell.openExternal(`steam://url/CommunityFilePage/${data.workshopId}`);

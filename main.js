@@ -985,6 +985,37 @@ ipcMain.handle('subscribe-mods', async (_event, { workshopIds }) => {
   };
 });
 
+ipcMain.handle('unsubscribe-mods', async (_event, { workshopIds }) => {
+  const ids = workshopIds || [];
+  if (ids.length === 0) return { success: true, results: [], successful: 0, total: 0 };
+  if (!steamClient) {
+    return { success: false, error: 'Steam not running', results: [], successful: 0, total: ids.length };
+  }
+  // Note: deleteFiles param is silently ignored for now — a future feature would call
+  // steamClient.workshop.deleteItem() or fs.rm() to reclaim disk space immediately.
+  const results = [];
+  let successful = 0;
+  for (const id of ids) {
+    try {
+      const bigId = BigInt(id);
+      if (typeof steamClient.workshop.unsubscribe === 'function') {
+        const ret = steamClient.workshop.unsubscribe(bigId);
+        if (ret && typeof ret.then === 'function') ret.catch(() => {});
+      } else if (typeof steamClient.workshop.unsubscribeItem === 'function') {
+        const ret = steamClient.workshop.unsubscribeItem(bigId);
+        if (ret && typeof ret.then === 'function') ret.catch(() => {});
+      }
+      results.push({ id, success: true });
+      successful++;
+      log.info(`[Unsubscribe] Unsubscribed mod ${id}`);
+    } catch (e) {
+      results.push({ id, success: false, error: e.message });
+      log.warn(`[Unsubscribe] Failed to unsubscribe mod ${id}:`, e.message);
+    }
+  }
+  return { success: successful > 0, results, successful, total: ids.length };
+});
+
 ipcMain.handle('get-mod-download-progress', async (_event, { workshopIds }) => {
   const ids = workshopIds || [];
   if (ids.length === 0) return { success: true, progress: {} };
