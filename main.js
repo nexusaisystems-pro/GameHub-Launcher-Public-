@@ -1238,6 +1238,25 @@ ipcMain.handle('open-log-folder', async () => {
   return { success: true, path: logPath };
 });
 
+ipcMain.handle('read-latest-rpt', async () => {
+  try {
+    const rptFile = findLatestRpt();
+    if (!rptFile) {
+      const dayZDir = path.join(process.env.LOCALAPPDATA || '', 'DayZ');
+      const dirExists = fs.existsSync(dayZDir);
+      const hint = dirExists
+        ? `DayZ folder found at ${dayZDir} but no .RPT files exist yet. Launch DayZ at least once to generate logs.`
+        : `DayZ log folder not found at ${dayZDir}. Make sure DayZ is installed and has been launched at least once.`;
+      return { content: null, error: hint };
+    }
+    const content = fs.readFileSync(rptFile.full, 'utf8');
+    return { content: content.slice(0, 10_000_000), path: rptFile.full };
+  } catch (err) {
+    log.warn('[RPT] read-latest-rpt error:', err.message);
+    return { content: null, error: err.message };
+  }
+});
+
 // ─── IPC: Log Consent ────────────────────────────────────────────
 ipcMain.handle('get-disk-space', async () => {
   try {
