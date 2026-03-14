@@ -140,7 +140,7 @@ export function launchDayZ(config: LaunchConfig): LaunchResult {
   }
 
   const execName = config.useBattlEye ? DAYZ_EXECUTABLES.battleye : DAYZ_EXECUTABLES.standard;
-  const execPath = path.join(dayzPath, execName);
+  let execPath = path.join(dayzPath, execName);
 
   if (!fs.existsSync(execPath)) {
     const fallbackExec = config.useBattlEye ? DAYZ_EXECUTABLES.standard : DAYZ_EXECUTABLES.battleye;
@@ -156,6 +156,7 @@ export function launchDayZ(config: LaunchConfig): LaunchResult {
     }
 
     console.log(`[Launcher] Primary executable not found, using fallback: ${fallbackExec}`);
+    execPath = fallbackPath;
   }
 
   const configWithPath = { ...config, dayzPath };

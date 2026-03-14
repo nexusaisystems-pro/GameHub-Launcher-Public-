@@ -2,6 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 
+let _cachedScanResult: ModScanResult | null = null;
+let _cacheTimestamp = 0;
+const SCAN_CACHE_TTL = 30_000;
+
 export interface InstalledMod {
   workshopId: string;
   name: string;
@@ -74,51 +78,44 @@ function getWorkshopModsPath(libraryPath: string): string {
   return path.join(libraryPath, 'steamapps', 'workshop', 'content', STEAM_WORKSHOP_APP_ID);
 }
 
-function getDirSize(dirPath: string): number {
+async function getDirSize(dirPath: string): Promise<number> {
   let size = 0;
   try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    await Promise.all(entries.map(async (entry) => {
       const fullPath = path.join(dirPath, entry.name);
       if (entry.isFile()) {
-        size += fs.statSync(fullPath).size;
+        const stat = await fs.promises.stat(fullPath).catch(() => null);
+        if (stat) size += stat.size;
       } else if (entry.isDirectory()) {
-        size += getDirSize(fullPath);
+        size += await getDirSize(fullPath);
       }
-    }
+    }));
   } catch {
     // Permission denied or other error
   }
   return size;
 }
 
-function extractModName(modPath: string, workshopId: string): string {
-  const metaFile = path.join(modPath, 'meta.cpp');
-  if (fs.existsSync(metaFile)) {
+async function extractModName(modPath: string, workshopId: string): Promise<string> {
+  for (const filename of ['meta.cpp', 'mod.cpp']) {
+    const file = path.join(modPath, filename);
     try {
-      const content = fs.readFileSync(metaFile, 'utf-8');
+      const content = await fs.promises.readFile(file, 'utf-8');
       const nameMatch = content.match(/name\s*=\s*"([^"]+)"/);
       if (nameMatch) return nameMatch[1];
     } catch {
-      // Ignore read errors
+      // File not found or unreadable — try next
     }
   }
-
-  const modCppFile = path.join(modPath, 'mod.cpp');
-  if (fs.existsSync(modCppFile)) {
-    try {
-      const content = fs.readFileSync(modCppFile, 'utf-8');
-      const nameMatch = content.match(/name\s*=\s*"([^"]+)"/);
-      if (nameMatch) return nameMatch[1];
-    } catch {
-      // Ignore read errors
-    }
-  }
-
   return `Mod_${workshopId}`;
 }
 
-export function getInstalledMods(customSteamPath?: string): ModScanResult {
+export async function getInstalledMods(customSteamPath?: string, forceRefresh = false): Promise<ModScanResult> {
+  if (!forceRefresh && _cachedScanResult && Date.now() - _cacheTimestamp < SCAN_CACHE_TTL) {
+    return _cachedScanResult;
+  }
+
   try {
     const steamPath = customSteamPath || findSteamPath();
     if (!steamPath) {
@@ -143,17 +140,19 @@ export function getInstalledMods(customSteamPath?: string): ModScanResult {
 
       const entries = fs.readdirSync(workshopPath, { withFileTypes: true });
 
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-
+      await Promise.all(entries.map(async (entry) => {
+        if (!entry.isDirectory()) return;
         const workshopId = entry.name;
-        if (!/^\d+$/.test(workshopId)) continue;
+        if (!/^\d+$/.test(workshopId)) return;
 
         const modPath = path.join(workshopPath, workshopId);
-        const stat = fs.statSync(modPath);
-        const size = getDirSize(modPath);
-        const modName = extractModName(modPath, workshopId);
+        const [stat, size, modName] = await Promise.all([
+          fs.promises.stat(modPath).catch(() => null),
+          getDirSize(modPath),
+          extractModName(modPath, workshopId),
+        ]);
 
+        if (!stat) return;
         allMods.push({
           workshopId,
           name: modName,
@@ -161,17 +160,20 @@ export function getInstalledMods(customSteamPath?: string): ModScanResult {
           size,
           lastModified: stat.mtimeMs,
         });
-      }
+      }));
     }
 
     const totalSize = allMods.reduce((sum, mod) => sum + mod.size, 0);
 
-    return {
+    const result: ModScanResult = {
       success: true,
       mods: allMods,
       totalSize,
       scanPath: scannedPaths.join('; '),
     };
+    _cachedScanResult = result;
+    _cacheTimestamp = Date.now();
+    return result;
   } catch (error: any) {
     return {
       success: false,
@@ -183,12 +185,12 @@ export function getInstalledMods(customSteamPath?: string): ModScanResult {
   }
 }
 
-export function isModInstalled(workshopId: string, customSteamPath?: string): boolean {
-  const result = getInstalledMods(customSteamPath);
+export async function isModInstalled(workshopId: string, customSteamPath?: string): Promise<boolean> {
+  const result = await getInstalledMods(customSteamPath);
   return result.mods.some(mod => mod.workshopId === workshopId);
 }
 
-export function getInstalledModIds(customSteamPath?: string): string[] {
-  const result = getInstalledMods(customSteamPath);
+export async function getInstalledModIds(customSteamPath?: string): Promise<string[]> {
+  const result = await getInstalledMods(customSteamPath);
   return result.mods.map(mod => mod.workshopId);
 }
