@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -388,6 +389,42 @@ app.whenReady().then(() => {
 
   autoDetectPaths();
   createWindow();
+
+  // ─── Auto-updater ─────────────────────────────────────────────────────────
+  // Only runs in packaged builds — no update server exists in dev.
+  // Workflow is workflow_dispatch-only so --publish always is safe (no accidental pushes).
+  if (app.isPackaged) {
+    autoUpdater.logger = log;
+    // macOS: no notarisation yet — check only, never auto-download (Gatekeeper blocks it).
+    if (process.platform === 'darwin') {
+      autoUpdater.autoDownload = false;
+    }
+    autoUpdater.checkForUpdatesAndNotify().catch(err => {
+      log.warn('[AutoUpdater] Update check failed:', err?.message);
+    });
+    // macOS: update-available fires once (autoDownload=false). Send banner with link.
+    autoUpdater.on('update-available', (info) => {
+      log.info('[AutoUpdater] Update available:', info.version);
+      if (process.platform === 'darwin' && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-ready', {
+          version: info.version,
+          platform: process.platform,
+          downloadOnly: true,
+        });
+      }
+    });
+    // Windows / Linux: update-downloaded fires when the file is ready to install.
+    autoUpdater.on('update-downloaded', (info) => {
+      log.info('[AutoUpdater] Update downloaded:', info.version);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-ready', {
+          version: info.version,
+          platform: process.platform,
+          downloadOnly: false,
+        });
+      }
+    });
+  }
 
   // After the window loads: handle cold-start deep links (both Windows argv and macOS queue)
   // Test matrix:
@@ -1258,6 +1295,11 @@ ipcMain.handle('read-latest-rpt', async () => {
 });
 
 // ─── IPC: Log Consent ────────────────────────────────────────────
+ipcMain.handle('install-update', () => {
+  // isSilent=false so Windows shows the UAC prompt; isForceRunAfter=true so it relaunches.
+  autoUpdater.quitAndInstall(false, true);
+});
+
 ipcMain.handle('get-disk-space', async () => {
   try {
     const checkPath = store.get('dayzPath') || os.homedir();

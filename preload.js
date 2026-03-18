@@ -213,4 +213,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getDzsaImportData: () => ipcRenderer.invoke('get-dzsa-import-data'),
   markImportDone: () => ipcRenderer.invoke('mark-import-done'),
   getDiskSpace: () => ipcRenderer.invoke('get-disk-space'),
+
+  // ─── Auto-updater ──────────────────────────────────────────────
+  // Payload: { version: string, platform: string, downloadOnly: boolean }
+  // downloadOnly=true  → macOS, no notarisation — show download link
+  // downloadOnly=false → Windows/Linux — show "restart to install" button
+  onUpdateReady: (callback) => {
+    ipcRenderer.on('update-ready', (_event, data) => {
+      callback(data);
+    });
+  },
+  installUpdate: () => ipcRenderer.invoke('install-update'),
 });
